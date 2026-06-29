@@ -69,8 +69,8 @@ ROI_TO_NETWORK = {
     "caudalanteriorcingulate": "DMN",
     "caudalmiddlefrontal":    "DAN",
     "cuneus":                 "VIS",
-    "entorhinal":             "DMN",
-    "frontalpole":            "DMN",
+    "entorhinal":             "LIM",
+    "frontalpole":            "LIM",
     "fusiform":               "VAN",
     "inferiorparietal":       "VAN",
     "inferiortemporal":       "VIS",
@@ -82,7 +82,7 @@ ROI_TO_NETWORK = {
     "medialorbitofrontal":    "DMN",
     "middletemporal":         "VAN",
     "paracentral":            "SMN",
-    "parahippocampal":        "DMN",
+    "parahippocampal":        "LIM",
     "parsopercularis":        "FPN",
     "parsorbitalis":          "FPN",
     "parstriangularis":       "FPN",
@@ -97,13 +97,13 @@ ROI_TO_NETWORK = {
     "superiorparietal":       "DAN",
     "superiortemporal":       "SMN",
     "supramarginal":          "VAN",
-    "temporalpole":           "DMN",
+    "temporalpole":           "LIM",
     "transversetemporal":     "SMN",
 }
-NETWORKS     = ["VIS", "SMN", "DAN", "VAN", "FPN", "DMN"]
+NETWORKS     = ["VIS", "SMN", "DAN", "VAN", "LIM", "FPN", "DMN"]
 NETWORK_COLORS = {
     "VIS": "#7b68ee", "SMN": "#4caf50", "DAN": "#ff9800",
-    "VAN": "#f06292", "FPN": "#1976d2", "DMN": "#e53935",
+    "VAN": "#f06292", "LIM": "#26A69A", "FPN": "#1976d2", "DMN": "#e53935",
 }
 
 BAND_ORDER = ["delta", "theta",
@@ -156,6 +156,318 @@ def _load_shap_mean_abs():
                 "network": ROI_TO_NETWORK.get(m.group(1), "?"),
             })
     return pd.DataFrame(rows)
+
+
+# ── Figure B_shap: Top-15 SHAP lollipop (replaces shap beeswarm for paper) ────
+
+# Spectral: slow (indigo) → fast (crimson) — consistent with network-bar stacked
+_SHAP_BAND_PALETTE = {
+    "delta":   "#37306B",
+    "theta":   "#1565C0",
+    "alpha_0": "#0277BD",
+    "alpha_1": "#00838F",
+    "alpha_2": "#00695C",
+    "beta_0":  "#2E7D32",
+    "beta_1":  "#558B2F",
+    "beta_2":  "#F9A825",
+    "beta_3":  "#E65100",
+    "gamma":   "#B71C1C",
+}
+
+
+def fig_b_shap_top12(top_k: int = 15):
+    """
+    Advanced horizontal lollipop of top-k SHAP features.
+    - stem colour = Yeo-7 network  |  dot colour = frequency band
+    - fold std shown as shaded span behind each stem
+    - rank badge on the left
+    Reads shap_mean_abs.csv + optional shap_values.npy for fold-level stds.
+    → figures/25_paper_neuro/B_shap_top12.pdf
+    """
+    print("\n── B_shap. Top-15 SHAP lollipop ───────────────────────────────────")
+    df = _load_shap_mean_abs()
+    if df.empty:
+        print("  shap_mean_abs.csv missing — skipping.")
+        return
+
+    df = df.sort_values("mean_abs_shap", ascending=False).head(top_k)
+    df = df.sort_values("mean_abs_shap", ascending=True).reset_index(drop=True)
+
+    # ── Load per-fold std (optional) ──────────────────────────────────────────
+    fold_stds = {}
+    shap_npy  = TABLES_DIR / "shap_values.npy"
+    fold_npy  = TABLES_DIR / "shap_fold_membership.npy"
+    feat_npy  = TABLES_DIR / "shap_feature_names.npy"
+    if shap_npy.exists() and fold_npy.exists() and feat_npy.exists():
+        shap_arr   = np.load(shap_npy,  allow_pickle=True)   # (n, n_feat, 2)
+        fold_ids   = np.load(fold_npy,  allow_pickle=True)
+        feat_names = np.load(feat_npy,  allow_pickle=True)
+        shap_tin   = np.abs(shap_arr[:, :, 1])               # tinnitus class
+        for feat in df["feature"]:
+            idx_arr = np.where(feat_names == feat)[0]
+            if len(idx_arr):
+                idx = idx_arr[0]
+                fold_means = [shap_tin[fold_ids == f, idx].mean()
+                              for f in np.unique(fold_ids)]
+                fold_stds[feat] = float(np.std(fold_means))
+        print(f"  fold-level stds loaded for {len(fold_stds)} features")
+    else:
+        print("  shap .npy files not found — plotting without error spans")
+
+    # ── Layout ────────────────────────────────────────────────────────────────
+    fig, ax = plt.subplots(figsize=(8.5, max(5.0, 0.50 * top_k)))
+    y_pos = np.arange(len(df))
+    xmax  = df["mean_abs_shap"].max()
+
+    for i, row in df.iterrows():
+        net_col  = NETWORK_COLORS.get(row["network"], "#888888")
+        band_col = _SHAP_BAND_PALETTE.get(row["band"], "#888888")
+        val      = row["mean_abs_shap"]
+        std      = fold_stds.get(row["feature"], 0.0)
+        rank     = top_k - i                                  # 1 = best
+
+        # Alternating row stripe
+        if i % 2 == 0:
+            ax.axhspan(i - 0.47, i + 0.47, color="#F5F5F5", zorder=0)
+
+        # Fold-std shaded span behind stem
+        if std > 0:
+            ax.fill_betweenx(
+                [i - 0.22, i + 0.22],
+                max(0, val - std), val + std,
+                color=net_col, alpha=0.18, linewidth=0, zorder=1,
+            )
+
+        # Stem (network colour)
+        ax.plot([0, val], [i, i], color=net_col, lw=2.2,
+                solid_capstyle="round", alpha=0.88, zorder=2)
+
+        # Head: network-fill, band-border (dual encoding)
+        ax.scatter([val], [i], s=90, color=net_col, zorder=4,
+                   edgecolors=band_col, linewidths=2.0)
+
+        # Value annotation
+        offset = std + xmax * 0.022 if std else xmax * 0.022
+        ax.text(val + offset, i, f"{val:.3f}",
+                va="center", fontsize=7.5, color=net_col, fontweight="bold")
+
+        # Rank badge (left margin)
+        ax.text(-xmax * 0.07, i, f"#{rank}",
+                ha="center", va="center", fontsize=7,
+                color="#AAAAAA", style="italic")
+
+    # Y-tick labels: roi-hemi · band_symbol  (network colour)
+    def _lbl(row):
+        band_sym = BAND_LABELS.get(row["band"], row["band"])
+        return f"{row['roi']}-{row['hemi']}  ·  {band_sym}"
+
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels([_lbl(r) for _, r in df.iterrows()], fontsize=8.5)
+    for ytick, net in zip(ax.get_yticklabels(), df["network"].values):
+        ytick.set_color(NETWORK_COLORS.get(net, "#444444"))
+        ytick.set_fontweight("bold")
+
+    ax.set_xlabel("Mean |SHAP|  (tinnitus class, aggregated across LOSO folds)",
+                  fontsize=9.5)
+    ax.set_title(
+        f"Top {top_k} SHAP features\n"
+        "label colour = Yeo-7 network  ·  dot border = frequency band",
+        fontsize=9, style="italic", color="#444444",
+    )
+    ax.set_xlim(-xmax * 0.09, xmax * 1.22)
+    ax.set_ylim(-0.7, top_k - 0.3)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3, labelsize=8.5)
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", alpha=0.15, color="#CCCCCC", linewidth=0.7, linestyle="--")
+
+    # Compact band-colour legend (bottom-right)
+    band_handles = [
+        plt.Line2D([0], [0], marker="o", color="w",
+                   markerfacecolor="white", markeredgecolor=_SHAP_BAND_PALETTE[b],
+                   markeredgewidth=2.0, markersize=7,
+                   label=BAND_LABELS.get(b, b))
+        for b in BAND_ORDER
+        if b in df["band"].values
+    ]
+    ax.legend(handles=band_handles, title="Band (dot border)",
+              title_fontsize=7.5, fontsize=7,
+              frameon=False, ncol=2,
+              loc="lower right",
+              prop={"style": "italic", "size": 7})
+
+    fig.tight_layout()
+    _save(fig, "B_shap_top12.pdf")
+
+
+# ── Figure B_beeswarm: custom SHAP beeswarm (no shap library needed) ──────────
+
+def _beeswarm_y(shap_vals: np.ndarray, max_spread: float = 0.42,
+                n_bins: int = 60) -> np.ndarray:
+    """
+    Bin-and-stack beeswarm y-offsets for one horizontal row.
+    Dots in the same x-bin are stacked: 0, +step, -step, +2*step, …
+    """
+    n = len(shap_vals)
+    if n == 0:
+        return np.array([])
+    x_min, x_max = shap_vals.min(), shap_vals.max()
+    span = x_max - x_min
+    bin_w = span / n_bins if span > 0 else 1.0
+    bins  = np.clip(((shap_vals - x_min) / bin_w).astype(int), 0, n_bins - 1)
+
+    y_off = np.zeros(n, dtype=float)
+    for b in np.unique(bins):
+        idx = np.where(bins == b)[0]
+        cnt = len(idx)
+        if cnt <= 1:
+            continue
+        step = max_spread / max(cnt // 2, 1)
+        for k, i in enumerate(idx):
+            if k == 0:
+                y_off[i] = 0.0
+            elif k % 2 == 1:
+                y_off[i] = +((k + 1) // 2) * step
+            else:
+                y_off[i] = -((k + 0) // 2) * step
+    return y_off
+
+
+def fig_b_shap_beeswarm(top_k: int = 15):
+    """
+    Custom SHAP beeswarm for the top-k features (tinnitus class).
+    Dot x = SHAP value, dot colour = normalised feature value (blue→red).
+    No shap library required — reads shap_values.npy + FEAT_CSV directly.
+    → figures/25_paper_neuro/B_shap_beeswarm.pdf
+    """
+    print("\n── B_beeswarm. SHAP beeswarm ──────────────────────────────────────")
+
+    shap_npy = TABLES_DIR / "shap_values.npy"
+    feat_npy = TABLES_DIR / "shap_feature_names.npy"
+    for p in [shap_npy, feat_npy, FEAT_CSV]:
+        if not p.exists():
+            print(f"  Missing: {p} — skipping.")
+            return
+
+    shap_arr   = np.load(shap_npy,  allow_pickle=True)   # (544, 680, 2)
+    feat_names = np.load(feat_npy,  allow_pickle=True)   # (680,)
+    shap_tin   = shap_arr[:, :, 1]                       # tinnitus class
+
+    # Top-k features by mean |SHAP|
+    global_mean = np.abs(shap_tin).mean(axis=0)
+    top_idxs    = np.argsort(global_mean)[::-1][:top_k]
+    top_names   = feat_names[top_idxs]                   # best-first
+
+    # Load only needed feature columns (match CSV names)
+    df_feat = pd.read_csv(FEAT_CSV, usecols=["group"] + list(top_names))
+
+    # ── Parse network & band for each top feature ─────────────────────────────
+    import re
+    _pat = re.compile(r'^(.+)-(lh|rh)_(.+)$')
+
+    def _parse(name):
+        m = _pat.match(name)
+        if m:
+            return m.group(1), m.group(2), m.group(3)
+        return name, "", ""
+
+    meta = {n: _parse(n) for n in top_names}   # name → (roi, hemi, band)
+
+    # ── Feature-value colourmap: blue (low) → white → red (high) ─────────────
+    feat_cmap = LinearSegmentedColormap.from_list(
+        "shap_feat", ["#2471A3", "#85C1E9", "#F9F9F9", "#F1948A", "#C0392B"]
+    )
+
+    # Plot: features in ascending mean|SHAP| order (best at top of figure)
+    feat_order = list(top_names[::-1])   # index 0 → rank-15 (bottom), last → rank-1 (top)
+
+    fig, ax = plt.subplots(figsize=(9.5, max(5.5, top_k * 0.54)))
+    y_pos_map = {feat: i for i, feat in enumerate(feat_order)}
+
+    all_shap = shap_tin[:, top_idxs].ravel()
+    x_abs_max = np.percentile(np.abs(all_shap), 99) * 1.1
+
+    for feat in feat_order:
+        idx      = np.where(feat_names == feat)[0][0]
+        y_center = y_pos_map[feat]
+        roi, hemi, band = meta[feat]
+        net_col  = NETWORK_COLORS.get(ROI_TO_NETWORK.get(roi, "?"), "#888888")
+
+        sv = shap_tin[:, idx]                      # (544,) SHAP values
+
+        # Normalise feature values for colour (5th–95th pctile clipping)
+        fv = df_feat[feat].values.astype(float)
+        p5, p95 = np.percentile(fv, [5, 95])
+        fv_norm = np.clip((fv - p5) / max(p95 - p5, 1e-10), 0.0, 1.0)
+
+        # Alternating row stripe
+        if y_center % 2 == 0:
+            ax.axhspan(y_center - 0.48, y_center + 0.48,
+                       color="#F5F5F5", zorder=0, linewidth=0)
+
+        # Beeswarm y-offsets (bin-and-stack)
+        y_off = _beeswarm_y(sv, max_spread=0.42, n_bins=55)
+
+        # Scatter — each dot coloured by feature value
+        sc = ax.scatter(sv, y_center + y_off,
+                        c=fv_norm, cmap=feat_cmap, vmin=0, vmax=1,
+                        s=5, alpha=0.80, linewidths=0, zorder=3)
+
+        # Subtle network-coloured tick spine (thin vertical bar at y-axis)
+        ax.plot([0, 0], [y_center - 0.48, y_center + 0.48],
+                color=net_col, lw=3.5, alpha=0.30, zorder=2,
+                solid_capstyle="butt")
+
+    # ── Vertical zero line ────────────────────────────────────────────────────
+    ax.axvline(0, color="#666666", lw=0.9, linestyle="--", alpha=0.55, zorder=1)
+
+    # ── Y-tick labels (network-coloured) ──────────────────────────────────────
+    def _lbl(name):
+        roi, hemi, band = meta[name]
+        band_sym = BAND_LABELS.get(band, band)
+        return f"{roi}-{hemi}  ·  {band_sym}"
+
+    ax.set_yticks(range(top_k))
+    ax.set_yticklabels([_lbl(f) for f in feat_order], fontsize=8.5)
+    for ytick, feat in zip(ax.get_yticklabels(), feat_order):
+        roi, _, _ = meta[feat]
+        net = ROI_TO_NETWORK.get(roi, "?")
+        ytick.set_color(NETWORK_COLORS.get(net, "#444444"))
+        ytick.set_fontweight("bold")
+
+    # ── Colorbar ──────────────────────────────────────────────────────────────
+    sm = plt.cm.ScalarMappable(cmap=feat_cmap, norm=mcolors.Normalize(0, 1))
+    sm.set_array([])
+    cbar = fig.colorbar(sm, ax=ax, shrink=0.35, aspect=18, pad=0.015,
+                        location="right")
+    cbar.set_label("Feature value\n(low → high)", fontsize=8, labelpad=4)
+    cbar.set_ticks([0, 0.5, 1])
+    cbar.set_ticklabels(["low", "mid", "high"])
+    cbar.ax.tick_params(labelsize=7.5)
+
+    # ── Styling ───────────────────────────────────────────────────────────────
+    ax.set_xlabel("SHAP value  (tinnitus class — positive = pushes toward tinnitus)",
+                  fontsize=9.5)
+    ax.set_title(
+        f"SHAP beeswarm — top {top_k} features\n"
+        "dot colour = feature value  ·  label colour = Yeo-7 network",
+        fontsize=9.5, style="italic", color="#444444",
+    )
+    ax.set_xlim(-x_abs_max, x_abs_max)
+    ax.set_ylim(-0.65, top_k - 0.35)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3, labelsize=8.5)
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", alpha=0.12, color="#CCCCCC", linewidth=0.7, linestyle="--")
+
+    fig.tight_layout()
+    _save(fig, "B_shap_beeswarm.pdf")
 
 
 # ── Figure A: Normative model quality ─────────────────────────────────────────
@@ -255,6 +567,243 @@ def fig_a_normative_quality():
     _save(fig, "A_normative_quality.pdf")
 
 
+# ── Figure A2: Signed Z-score asymmetry (hyper vs hypo deviation) ─────────────
+
+def fig_a2_zscore_asymmetry(top_k: int = 20):
+    """
+    For the top-k SHAP features, plot the proportion of tinnitus subjects with
+    Z > +1.96 (hyperdeviation, right/red) vs Z < -1.96 (hypodeviation, left/blue),
+    against the expected 2.5% baseline (dashed line each side).
+    Saved to A2_zscore_asymmetry.pdf
+    """
+    print("\n── A2. Signed Z-score asymmetry ───────────────────────────────────")
+
+    Z_PATHS = {
+        "power":        TINNORM_DIR / "models" / "preproc_2" / "source" / "power"        / "loso" / "loso_controls_Z.csv",
+        "regional_pli": TINNORM_DIR / "models" / "preproc_2" / "source" / "regional_pli" / "loso" / "loso_controls_Z.csv",
+    }
+    TIN_Z_PATH = MODELS_DIR / "full_model" / "results" / "Z_test.csv"
+
+    if not TIN_Z_PATH.exists():
+        print("  Missing tinnitus Z-score file — skipping.")
+        return
+
+    tin_z = pd.read_csv(TIN_Z_PATH)
+
+    # Load top SHAP features for ordering
+    shap_csv = TABLES_DIR / "shap_mean_abs.csv"
+    if not shap_csv.exists():
+        print("  Missing shap_mean_abs.csv — skipping.")
+        return
+    df_shap = pd.read_csv(shap_csv)
+    # Feature names in SHAP table are like "parsorbitalis-rh_theta"
+    # Z-score columns are like "parsorbitalis-rh_theta_pli"
+    top_feats = df_shap.sort_values("mean_abs_shap", ascending=False).head(top_k)
+
+    records = []
+    for _, row in top_feats.iterrows():
+        feat = str(row["feature"])          # e.g. "parsorbitalis-rh_theta"
+        z_col = feat + "_pli"               # column name in tinnitus Z CSV
+        if z_col not in tin_z.columns:
+            z_col = feat                    # fallback without suffix
+        if z_col not in tin_z.columns:
+            continue
+        vals = tin_z[z_col].dropna().values
+        n = len(vals)
+        if n == 0:
+            continue
+        pct_hyper = 100 * (vals >  1.96).sum() / n
+        pct_hypo  = 100 * (vals < -1.96).sum() / n
+
+        # Readable label
+        parts = feat.rsplit("_", 1)
+        roi_hemi = parts[0]
+        band = parts[1] if len(parts) == 2 else ""
+        band_nice = BAND_LABELS.get(band, band)
+        net = ROI_TO_NETWORK.get(roi_hemi.rsplit("-", 1)[0], "?")
+        label = f"{roi_hemi}  {band_nice}  [{net}]"
+
+        records.append({"label": label, "hyper": pct_hyper, "hypo": pct_hypo,
+                         "shap": float(row["mean_abs_shap"])})
+
+    if not records:
+        print("  No matching Z-score columns found — skipping.")
+        return
+
+    df = pd.DataFrame(records).reset_index(drop=True)
+    df = df.sort_values("hyper", ascending=True)   # highest hyper at top
+
+    HYPER_COLOR = "#C0392B"
+    HYPO_COLOR  = "#2E86C1"
+    NET_PALETTE = {
+        "FPN": "#9B59B6", "DAN": "#3498DB", "DMN": "#E74C3C",
+        "VAN": "#1ABC9C", "LIM": "#26A69A", "SMN": "#F39C12",
+        "VIS": "#95A5A6", "?": "#AAAAAA",
+    }
+
+    fig, ax = plt.subplots(figsize=(7.5, max(4, 0.42 * len(df))))
+    y_pos = np.arange(len(df))
+
+    # Alternating row background for readability
+    for i in range(len(df)):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.46, i + 0.46, color="#F5F5F5", zorder=0)
+
+    # Lollipop stems
+    for i, (h, ho) in enumerate(zip(df["hyper"].values, df["hypo"].values)):
+        ax.plot([0, h],   [i, i], color=HYPER_COLOR, lw=2.2, solid_capstyle="round",
+                alpha=0.85, zorder=2)
+        ax.plot([0, -ho], [i, i], color=HYPO_COLOR,  lw=2.2, solid_capstyle="round",
+                alpha=0.85, zorder=2)
+
+    # Lollipop heads
+    ax.scatter( df["hyper"].values, y_pos, color=HYPER_COLOR, s=55, zorder=4,
+                edgecolors="white", linewidths=0.8)
+    ax.scatter(-df["hypo"].values,  y_pos, color=HYPO_COLOR,  s=55, zorder=4,
+                edgecolors="white", linewidths=0.8)
+
+    # ±2.5% expected baseline
+    for v, side in [(2.5, "right"), (-2.5, "left")]:
+        ax.axvline(v, color="#888888", lw=0.9, ls="--", alpha=0.55, zorder=1)
+    ax.axvline(0, color="#CCCCCC", lw=0.9, zorder=1)
+
+    # Value labels — only show if ≥ 1%
+    for i, (h, ho) in enumerate(zip(df["hyper"].values, df["hypo"].values)):
+        if h >= 1:
+            ax.text(h + 0.5, i, f"{h:.0f}%", va="center", fontsize=6.5,
+                    color=HYPER_COLOR, fontweight="bold")
+        if ho >= 1:
+            ax.text(-ho - 0.5, i, f"{ho:.0f}%", va="center", ha="right",
+                    fontsize=6.5, color=HYPO_COLOR, fontweight="bold")
+
+    # Network color dots on y-axis labels
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(df["label"].values, fontsize=7.2)
+    for ytick, net in zip(ax.get_yticklabels(), df["label"].values):
+        net_key = net.rsplit("[", 1)[-1].rstrip("]") if "[" in net else "?"
+        ytick.set_color(NET_PALETTE.get(net_key, "#444444"))
+
+    ax.set_xlabel("% tinnitus subjects with extreme deviation", fontsize=9)
+    ax.set_title("Signed Z-score asymmetry — top SHAP features\n"
+                 "Hyperdeviation (red, right)  ·  Hypodeviation (blue, left)  ·  "
+                 "dashed: expected 2.5%",
+                 fontsize=8.5, color="#444444", pad=6)
+
+    # Spine cleanup
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, labelsize=7.5, length=3)
+
+    fig.tight_layout()
+    _save(fig, "A2_zscore_asymmetry.pdf")
+
+
+# ── Figure B2: Per-modality calibration of control LOSO Z-scores ──────────────
+
+def fig_b2_calibration():
+    """
+    Per-modality calibration of control LOSO Z-scores.
+    For each modality, pool control Z-scores across all features that are not
+    extreme BLR-fitting failures (|col_mean| < 5 and col_SD < 5), then plot
+    KDE vs N(0,1). Annotations show the median per-column mean and SD.
+    → figures/25_paper_neuro/B2_calibration.pdf
+    """
+    print("\n── B2. Per-modality calibration ───────────────────────────────────")
+
+    MODELS_BASE = TINNORM_DIR / "models" / "preproc_2" / "source"
+    MODALITIES = [
+        ("Spectral power",  MODELS_BASE / "power"        / "loso" / "loso_controls_Z.csv", "#E67E22"),
+        ("Regional PLI",    MODELS_BASE / "regional_pli" / "loso" / "loso_controls_Z.csv", "#1976D2"),
+        ("Global PLI",      MODELS_BASE / "global_pli"   / "loso" / "loso_controls_Z.csv", "#27AE60"),
+    ]
+
+    for name, path, _ in MODALITIES:
+        if not path.exists():
+            print(f"  Missing {path} — skipping.")
+            return
+
+    from scipy.stats import norm as sp_norm
+
+    # Refined palette — distinct but muted
+    MOD_COLORS = {
+        "Spectral power":  "#C0392B",   # deep red (biased modality)
+        "Regional PLI":    "#2471A3",   # steel blue
+        "Global PLI":      "#1E8449",   # forest green
+    }
+
+    NON_FEAT = {"subject_id", "subject_ids", "observations", "site", "group"}
+    x_range  = np.linspace(-5, 7, 600)
+    ref_y    = sp_norm.pdf(x_range)
+
+    # Pre-load all KDE data so we can set a shared ylim
+    panels = []
+    for mod_name, z_path, _ in MODALITIES:
+        df        = pd.read_csv(z_path)
+        feat_cols = [c for c in df.columns if c not in NON_FEAT]
+        data      = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+        col_means = data.mean()
+        col_sds   = data.std()
+        ok_cols   = col_means.index[(col_means.abs() < 5) & (col_sds < 5)].tolist()
+        data      = data[ok_cols]
+        med_mean  = float(col_means[ok_cols].median())
+        med_sd    = float(col_sds[ok_cols].median())
+        pct_out   = 100.0 * float((data.abs() > 1.96).values.mean())
+        z_vals    = data.values.flatten()
+        z_vals    = z_vals[np.isfinite(z_vals)]
+        kde_y     = gaussian_kde(z_vals, bw_method=0.08)(x_range)
+        panels.append((mod_name, kde_y, med_mean, med_sd, pct_out))
+        print(f"  {mod_name}: median_mean={med_mean:+.3f}  median_SD={med_sd:.3f}  |Z|>1.96={pct_out:.1f}%")
+
+    global_ymax = max(p[1].max() for p in panels)
+    ylim = (0.0, global_ymax * 1.22)
+
+    fig, axes = plt.subplots(1, 3, figsize=(9.5, 3.6), sharey=True)
+    fig.subplots_adjust(left=0.09, right=0.97, top=0.86, bottom=0.17, wspace=0.10)
+
+    for ax, (mod_name, kde_y, med_mean, med_sd, pct_out) in zip(axes, panels):
+        color = MOD_COLORS[mod_name]
+
+        # N(0,1) reference — light ghost line
+        ax.plot(x_range, ref_y, color="#BBBBBB", lw=1.3, ls="--", zorder=1)
+
+        # KDE fill + bold line
+        ax.fill_between(x_range, kde_y, alpha=0.18, color=color, zorder=2)
+        ax.plot(x_range, kde_y, color=color, lw=2.3, zorder=3)
+
+        # ±1.96 threshold markers
+        for v in (-1.96, 1.96):
+            ax.axvline(v, color="#AAAAAA", lw=0.75, ls=":", zorder=0)
+
+        # Zero line
+        ax.axvline(0, color="#E0E0E0", lw=0.7, zorder=0)
+
+        # Stats — no box, right-aligned, compact
+        stats = (f"$\\bar{{\\mu}}={med_mean:+.3f}$\n"
+                 f"$\\bar{{\\sigma}}={med_sd:.3f}$\n"
+                 f"$|Z|>1.96$: {pct_out:.1f}%")
+        ax.text(0.97, 0.96, stats, transform=ax.transAxes,
+                ha="right", va="top", fontsize=7.2, color="#444444",
+                linespacing=1.6)
+
+        # Title in modality color
+        ax.set_title(mod_name, fontsize=10, fontweight="bold", color=color, pad=5)
+        ax.set_xlabel("LOSO Z-score", fontsize=8.5)
+        ax.set_xlim(-5, 7)
+        ax.set_ylim(ylim)
+        ax.tick_params(labelsize=7.5, length=3)
+
+        # Spine cleanup — keep only bottom; left only on first panel
+        for spine in ["top", "right", "left"]:
+            ax.spines[spine].set_visible(False)
+        ax.spines["bottom"].set_color("#CCCCCC")
+        ax.tick_params(left=False)
+        if ax is axes[0]:
+            ax.set_ylabel("Density", fontsize=8.5)
+
+    _save(fig, "B2_calibration.pdf")
+
+
 # ── Figure B: Per-site classification performance ─────────────────────────────
 
 def fig_b_site_performance():
@@ -317,52 +866,57 @@ def fig_b_site_performance():
     # Save table
     df_perf.to_csv(TABLES_DIR / "site_clf_performance.csv", index=False)
 
-    # ── Heatmap: sites × metrics ──────────────────────────────────────────────
+    # ── Bubble heatmap: size + colour both encode metric value ────────────────
     metrics   = ["AUC", "Sensitivity", "Specificity", "PPV", "NPV", "Bal.Acc"]
     hm_data   = df_perf.set_index("site")[metrics]
-    site_labels = [
-        f"{r['site']}\n(ctrl={r['n_ctrl']}, tin={r['n_tin']})"
-        for _, r in df_perf.iterrows()
-    ]
+    site_labels = [f"{r['site']}  (n={r['n_ctrl']+r['n_tin']})"
+                   for _, r in df_perf.iterrows()]
 
-    fig, ax = plt.subplots(figsize=(7.5, 4.2))
-    cmap = LinearSegmentedColormap.from_list("perf", ["#FDEBD0", "#E74C3C", "#1A5276"])
-    im = ax.imshow(hm_data.values, cmap=cmap, vmin=0.35, vmax=0.85, aspect="auto")
+    n_sites, n_met = len(site_labels), len(metrics)
+    VMIN, VMAX = 0.50, 0.95
 
-    ax.set_xticks(range(len(metrics)))
-    ax.set_xticklabels(metrics, fontsize=9)
-    ax.set_yticks(range(len(site_labels)))
-    ax.set_yticklabels(site_labels, fontsize=8.5)
-    ax.tick_params(left=False, bottom=False)
+    # Purplish cubehelix: dark purple (low) → light lavender/white (high)
+    cmap = sns.cubehelix_palette(
+        as_cmap=True, start=2.6, rot=0.1, dark=0.15, light=0.94, reverse=False
+    )
 
-    # Annotate cells
-    for i, row in enumerate(hm_data.values):
-        for j, val in enumerate(row):
-            txt = f"{val:.2f}" if not np.isnan(val) else "—"
-            ax.text(j, i, txt, ha="center", va="center",
-                    fontsize=8.5, color="white" if val < 0.45 or val > 0.72 else "#1a1a1a",
-                    style="italic")
+    fig, ax = plt.subplots(figsize=(7, 7))
 
-    cbar = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.02)
-    cbar.set_label("Score", fontsize=8)
-    cbar.ax.tick_params(labelsize=7.5)
+    # Equal aspect so circles look round and cells are square
+    ax.set_aspect("equal")
 
-    # Chance-level annotation
-    ax.axvline(-0.5, color="none")
-    ax.set_title("Per-site LOSO performance — J_bands_pli_lgbm\n"
-                 "(each subject predicted by model trained without their site)",
-                 fontsize=8.5, pad=8)
+    # Cell separator lines — thick black grid including outer border
+    for x in np.arange(-0.5, n_met, 1):
+        ax.axvline(x, color="black", lw=1.8, zorder=1)
+    for y in np.arange(-0.5, n_sites, 1):
+        ax.axhline(y, color="black", lw=1.8, zorder=1)
 
-    # Highlight best / worst AUC rows
-    auc_vals = hm_data["AUC"].values
-    best_idx = np.nanargmax(auc_vals)
-    worst_idx = np.nanargmin(auc_vals)
-    for idx, color in [(best_idx, "#27AE60"), (worst_idx, "#E74C3C")]:
-        rect = plt.Rectangle((-0.5, idx - 0.5), len(metrics), 1,
-                              linewidth=2, edgecolor=color, facecolor="none", zorder=3)
-        ax.add_patch(rect)
+    for i in range(n_sites):
+        for j in range(n_met):
+            val = hm_data.values[i, j]
+            if np.isnan(val):
+                continue
+            norm_v = np.clip((val - VMIN) / (VMAX - VMIN), 0, 1)
+            radius = 0.15 + 0.32 * norm_v   # 0.15 → 0.47 data units
+            color  = cmap(norm_v)
+            circ   = plt.Circle((j, i), radius, color=color, alpha=0.92,
+                                 zorder=3, linewidth=0)
+            ax.add_patch(circ)
 
-    ax.spines[["top", "right", "left", "bottom"]].set_visible(False)
+    ax.set_xticks(range(n_met))
+    ax.set_xticklabels([])
+    ax.set_yticks(range(n_sites))
+    ax.set_yticklabels([])
+    ax.set_xlim(-0.5, n_met - 0.5)
+    ax.set_ylim(-0.5, n_sites - 0.5)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    ax.set_title("Per-site LOSO performance  (LGBM, band-resolved PLI, 680 features)\n"
+                 "circle size and colour ∝ score",
+                 fontsize=9, style="italic", color="#444444", pad=8)
+
     fig.tight_layout()
     _save(fig, "B_site_performance.pdf")
 
@@ -388,53 +942,98 @@ def fig_c_shap_network_bar():
                 .unstack(fill_value=0)
                 .reindex(index=net_sum.index, columns=BAND_ORDER, fill_value=0))
 
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5),
-                             gridspec_kw={"width_ratios": [1, 1.7]})
+    n_nets  = len(net_sum)
+    y_pos   = np.arange(n_nets)
+    colors  = [NETWORK_COLORS.get(n, "#888888") for n in net_sum.index]
 
-    # ── Panel 1: aggregated bar ───────────────────────────────────────────────
+    fig, axes = plt.subplots(1, 2, figsize=(11, max(3.8, n_nets * 0.52)),
+                             gridspec_kw={"width_ratios": [1, 1.9]})
+
+    # ── Panel 1: lollipop aggregated ─────────────────────────────────────────
     ax = axes[0]
-    colors = [NETWORK_COLORS.get(n, "#888888") for n in net_sum.index]
-    bars = ax.barh(net_sum.index, net_sum.values, color=colors,
-                   edgecolor="white", linewidth=0.5, height=0.65)
+    for i, (net, val, col) in enumerate(zip(net_sum.index, net_sum.values, colors)):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.46, i + 0.46, color="#F5F5F5", zorder=0)
+        ax.plot([0, val], [i, i], color=col, lw=2.3,
+                solid_capstyle="round", alpha=0.88, zorder=2)
+        ax.scatter([val], [i], color=col, s=70, zorder=4,
+                   edgecolors="white", linewidths=0.9)
+        ax.text(val + net_sum.max() * 0.03, i, f"{val:.2f}",
+                va="center", fontsize=8, color=col, fontweight="bold")
+
+    ax.set_yticks(y_pos)
+    ax.set_yticklabels(net_sum.index, fontsize=9)
+    for ytick, col in zip(ax.get_yticklabels(), colors):
+        ytick.set_color(col)
+        ytick.set_fontweight("bold")
+
     ax.set_xlabel("Σ mean |SHAP|", fontsize=9)
-    ax.set_title("Total SHAP importance\nper Yeo-7 network", fontsize=9)
-    for bar, val in zip(bars, net_sum.values):
-        ax.text(val + 0.05, bar.get_y() + bar.get_height() / 2,
-                f"{val:.2f}", va="center", fontsize=8)
-    ax.set_xlim(0, net_sum.max() * 1.22)
-    _despine(ax)
-    ax.tick_params(labelsize=8.5)
+    ax.set_title("Total SHAP\nper Yeo-7 network",
+                 fontsize=9, style="italic", color="#444444")
+    ax.set_xlim(-net_sum.max() * 0.03, net_sum.max() * 1.28)
+    ax.set_ylim(-0.6, n_nets - 0.4)
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3)
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", alpha=0.15, color="#CCCCCC", linewidth=0.7, linestyle="--")
 
     # ── Panel 2: stacked bar by frequency band ───────────────────────────────
-    # Frequency-ordered custom palette: slow (indigo) → fast (deep red)
     BAND_PALETTE = {
-        "delta":   "#37306B",  # deep indigo
-        "theta":   "#1565C0",  # royal blue
-        "alpha_0": "#0277BD",  # medium blue
-        "alpha_1": "#00838F",  # teal
-        "alpha_2": "#00695C",  # dark teal
-        "beta_0":  "#2E7D32",  # forest green
-        "beta_1":  "#558B2F",  # olive green
-        "beta_2":  "#F9A825",  # amber
-        "beta_3":  "#E65100",  # deep orange
-        "gamma":   "#B71C1C",  # deep red
+        "delta":   "#37306B",
+        "theta":   "#1565C0",
+        "alpha_0": "#0277BD",
+        "alpha_1": "#00838F",
+        "alpha_2": "#00695C",
+        "beta_0":  "#2E7D32",
+        "beta_1":  "#558B2F",
+        "beta_2":  "#F9A825",
+        "beta_3":  "#E65100",
+        "gamma":   "#B71C1C",
     }
     ax2 = axes[1]
-    bottom = np.zeros(len(net_band))
-    for i, band in enumerate(BAND_ORDER):
+    bottom = np.zeros(n_nets)
+
+    # Alternating row backgrounds (same y-order as left panel)
+    for i in range(n_nets):
+        if i % 2 == 0:
+            ax2.axhspan(i - 0.46, i + 0.46, color="#F5F5F5", zorder=0)
+
+    for band in BAND_ORDER:
         vals = net_band[band].values
-        ax2.barh(net_band.index, vals, left=bottom,
+        ax2.barh(y_pos, vals, left=bottom,
                  color=BAND_PALETTE.get(band, "#888888"),
                  label=BAND_LABELS.get(band, band),
-                 edgecolor="white", linewidth=0.3, height=0.65)
+                 edgecolor="white", linewidth=0.25, height=0.58, zorder=2)
         bottom += vals
 
+    # Total label at end of each bar
+    for i, tot in enumerate(bottom):
+        ax2.text(tot + net_sum.max() * 0.015, i, f"{tot:.2f}",
+                 va="center", fontsize=7.5, color="#333333")
+
+    ax2.set_yticks(y_pos)
+    ax2.set_yticklabels(net_sum.index, fontsize=9)
+    for ytick, col in zip(ax2.get_yticklabels(), colors):
+        ytick.set_color(col)
+        ytick.set_fontweight("bold")
+
     ax2.set_xlabel("Σ mean |SHAP|", fontsize=9)
-    ax2.set_title("SHAP importance by frequency band\nper Yeo-7 network", fontsize=9)
+    ax2.set_title("SHAP by frequency band\nper Yeo-7 network",
+                  fontsize=9, style="italic", color="#444444")
+    ax2.set_xlim(-net_sum.max() * 0.02, bottom.max() * 1.22)
+    ax2.set_ylim(-0.6, n_nets - 0.4)
+
+    for spine in ["top", "right", "left"]:
+        ax2.spines[spine].set_visible(False)
+    ax2.spines["bottom"].set_color("#CCCCCC")
+    ax2.tick_params(left=False, length=3)
+    ax2.set_axisbelow(True)
+    ax2.grid(axis="x", alpha=0.15, color="#CCCCCC", linewidth=0.7, linestyle="--")
     ax2.legend(title="Band", fontsize=7, title_fontsize=7.5,
-               bbox_to_anchor=(1.01, 1), loc="upper left", frameon=False, ncol=1)
-    _despine(ax2)
-    ax2.tick_params(labelsize=8.5)
+               bbox_to_anchor=(1.01, 1), loc="upper left", frameon=False,
+               prop={"style": "italic", "size": 7}, ncol=1)
 
     fig.tight_layout()
     _save(fig, "C_shap_network_bar.pdf")
@@ -472,15 +1071,15 @@ def fig_d_brain_surface():
                 except KeyError:
                     pass
 
-        # "rocket_r" reversed = dark-to-bright: very dark at low, vivid amber/cream at peak
-        # "flare" = soft warm cream → deep rust red (perceptually uniform, seaborn)
-        palette = sns.color_palette("flare", n_colors=256)
+        palette = sns.color_palette("ch:start=.2,rot=-.3", n_colors=256)
         colors_hex = np.array([mcolors.to_hex(c) for c in palette])
 
         # Robust vmax: 98th percentile of non-zero values (outlier parsorbitalis)
         nonzero = metric_vals[metric_vals > 0]
         vmax = float(np.percentile(nonzero, 98)) if len(nonzero) else 1.0
         vmin = 0.0
+        # Threshold: regions below 30th percentile of non-zero values show as cortex
+        threshold = float(np.percentile(nonzero, 30)) if len(nonzero) else 0.0
         clipped = np.clip(metric_vals, vmin, vmax)
         norm = (clipped - vmin) / (vmax - vmin + 1e-12)
         label_colors = colors_hex[np.round(norm * 255).astype(int)]
@@ -495,8 +1094,10 @@ def fig_d_brain_surface():
 
         def _render(hemi, view):
             brain = Brain(hemi=hemi, views=view, **brain_kw)
-            for lbl, color in zip(labels, label_colors):
+            for lbl, color, val in zip(labels, label_colors, metric_vals):
                 if lbl.hemi == hemi:
+                    if val < threshold:
+                        continue  # let gray cortex show for low-SHAP regions
                     brain.add_label(lbl, hemi=hemi, color=color,
                                     borders=False, alpha=0.90)
             brain.add_annotation("aparc", borders=True, color="white")
@@ -547,6 +1148,10 @@ if __name__ == "__main__":
     print("=" * 65)
 
     fig_a_normative_quality()
+    fig_a2_zscore_asymmetry()
+    fig_b2_calibration()
+    fig_b_shap_top12()
+    fig_b_shap_beeswarm()
     fig_b_site_performance()
     fig_c_shap_network_bar()
     fig_d_brain_surface()
