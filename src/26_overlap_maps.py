@@ -66,25 +66,26 @@ MODALITIES  = {
 # Yeo-7 network mapping (from script 19)
 ROI_TO_NETWORK = {
     "bankssts": "VAN", "caudalanteriorcingulate": "DMN",
-    "caudalmiddlefrontal": "DAN", "cuneus": "VIS", "entorhinal": "DMN",
-    "frontalpole": "DMN", "fusiform": "VAN", "inferiorparietal": "VAN",
+    "caudalmiddlefrontal": "DAN", "cuneus": "VIS", "entorhinal": "LIM",
+    "frontalpole": "LIM", "fusiform": "VAN", "inferiorparietal": "VAN",
     "inferiortemporal": "VIS", "insula": "VAN", "isthmuscingulate": "DMN",
     "lateraloccipital": "VIS", "lateralorbitofrontal": "FPN",
     "lingual": "VIS", "medialorbitofrontal": "DMN", "middletemporal": "VAN",
-    "paracentral": "SMN", "parahippocampal": "DMN", "parsopercularis": "FPN",
+    "paracentral": "SMN", "parahippocampal": "LIM", "parsopercularis": "FPN",
     "parsorbitalis": "FPN", "parstriangularis": "FPN", "pericalcarine": "VIS",
     "postcentral": "SMN", "posteriorcingulate": "DMN", "precentral": "SMN",
     "precuneus": "DMN", "rostralanteriorcingulate": "DMN",
     "rostralmiddlefrontal": "FPN", "superiorfrontal": "FPN",
     "superiorparietal": "DAN", "superiortemporal": "SMN",
-    "supramarginal": "VAN", "temporalpole": "DMN",
+    "supramarginal": "VAN", "temporalpole": "LIM",
     "transversetemporal": "SMN",
 }
 
-NET_ORDER   = ["FPN", "DAN", "DMN", "VAN", "SMN", "VIS"]
+NET_ORDER   = ["VIS", "SMN", "DAN", "VAN", "LIM", "FPN", "DMN"]
 NET_COLORS  = {
     "FPN": "#9B59B6", "DAN": "#3498DB", "DMN": "#E74C3C",
     "VAN": "#1ABC9C", "SMN": "#F39C12", "VIS": "#95A5A6",
+    "LIM": "#26A69A",
 }
 
 
@@ -278,6 +279,93 @@ def plot_summary_bar(summary_rows: list):
     print(f"  Saved: {out.name}")
 
 
+# ── Combined difference heatmap (paper Fig 1c) ───────────────────────────────
+
+BAND_LABELS = {
+    "delta": "δ", "theta": "θ",
+    "alpha_0": "α₀", "alpha_1": "α₁", "alpha_2": "α₂",
+    "beta_0": "β₀", "beta_1": "β₁", "beta_2": "β₂", "beta_3": "β₃",
+    "gamma": "γ",
+}
+MOD_TITLES = {
+    "power":        "Spectral power",
+    "regional_pli": "Regional PLI",
+    "global_pli":   "Global PLI",
+}
+
+def plot_diff_heatmap_combined(prev_csv: Path = None):
+    """
+    Three separate square figures, one per modality, each showing
+    (tinnitus pct_pos − control pct_pos) per network × band.
+    Saved to figures/26_overlap_maps/overlap_diff_{modality}.pdf
+    """
+    if prev_csv is None:
+        prev_csv = TABLES_DIR / "overlap_prevalence.csv"
+    if not prev_csv.exists():
+        print(f"  {prev_csv} not found — run main() first.")
+        return
+
+    df_all = pd.read_csv(prev_csv)
+    VMAX = 5.0
+    cmap = "RdBu_r"
+    band_labels = [BAND_LABELS.get(b, b) for b in FREQ_ORDER]
+
+    for mod_key in ["power", "regional_pli", "global_pli"]:
+        df_mod = df_all[df_all["modality"] == mod_key]
+
+        def _mat(grp):
+            sub = df_mod[df_mod["group"] == grp][["band", "roi", "pct_pos"]].copy()
+            sub["network"] = sub["roi"].map(ROI_TO_NETWORK)
+            sub = sub[sub["network"].isin(NET_ORDER) & sub["band"].isin(FREQ_ORDER)]
+            mat = sub.groupby(["network", "band"])["pct_pos"].mean().unstack("band")
+            return mat.reindex(index=NET_ORDER, columns=FREQ_ORDER, fill_value=0.0)
+
+        mat_diff = _mat("tinnitus") - _mat("controls")
+
+        # Square figure — heatmap only, no colorbar
+        fig = plt.figure(figsize=(5.0, 4.8))
+        ax  = fig.add_axes([0.17, 0.12, 0.80, 0.78])
+
+        im = ax.imshow(mat_diff.values, aspect="auto",
+                       cmap=cmap, vmin=-VMAX, vmax=VMAX)
+
+        # Major ticks (labels)
+        ax.set_xticks(range(len(FREQ_ORDER)))
+        ax.set_xticklabels(band_labels, fontsize=8.5)
+        ax.set_yticks(range(len(NET_ORDER)))
+        ax.set_yticklabels(NET_ORDER, fontsize=9)
+        ax.tick_params(which="both", length=0)
+
+        # Thin white grid lines between cells (minor ticks at half-integer positions)
+        ax.set_xticks(np.arange(-0.5, len(FREQ_ORDER), 1), minor=True)
+        ax.set_yticks(np.arange(-0.5, len(NET_ORDER), 1), minor=True)
+        ax.grid(which="minor", color="white", linewidth=0.8, linestyle="-")
+
+        ax.set_title(MOD_TITLES[mod_key], fontsize=11, fontweight="bold", pad=8)
+        ax.set_ylabel("Yeo-7 Network", fontsize=9)
+
+        # Cell value annotations
+        for r, net in enumerate(NET_ORDER):
+            for c, band in enumerate(FREQ_ORDER):
+                val = mat_diff.loc[net, band]
+                txt_color = "white" if abs(val) > VMAX * 0.58 else "#333333"
+                ax.text(c, r, f"{val:+.1f}", ha="center", va="center",
+                        fontsize=6.5, color=txt_color, fontweight="bold")
+
+        # Highlight FPN × theta with bold black border
+        fpn_r   = NET_ORDER.index("FPN")
+        theta_c = FREQ_ORDER.index("theta")
+        rect = plt.Rectangle((theta_c - 0.5, fpn_r - 0.5), 1, 1,
+                              linewidth=2.5, edgecolor="black", facecolor="none",
+                              zorder=5)
+        ax.add_patch(rect)
+
+        out = FIGURES_DIR / f"overlap_diff_{mod_key}.pdf"
+        fig.savefig(out, bbox_inches="tight", dpi=150)
+        plt.close(fig)
+        print(f"  Saved → {out}")
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
@@ -338,6 +426,10 @@ def main():
 
     # Summary bar chart
     plot_summary_bar(summary_rows)
+
+    # Combined difference heatmap (paper Fig 1c)
+    print("\n── Combined difference heatmap ──")
+    plot_diff_heatmap_combined()
 
     print("\nDone — overlap maps saved to", FIGURES_DIR)
 
