@@ -452,6 +452,283 @@ def plot_lateralization_scatter(df, roi_cols, save_dir=FIGURES_DIR):
     print(f"  Saved → {fpath}")
 
 
+# ── Plot C: Parsorbitalis band-specific LI (theta + alpha-1) ─────────────────
+
+def plot_parsorbitalis_li(save_dir=FIGURES_DIR):
+    """
+    Band-resolved lateralisation index for parsorbitalis at theta and alpha-1.
+    Loads the band-resolved diffusive-MM PLI CSV (not the band-averaged one).
+    Two-panel figure: left = theta, right = alpha-1.
+    Violin + strip per group, FDR-corrected MWU across the two bands.
+    → figures/19_network_lateralization/parsorbitalis_li.pdf
+    """
+    csv_path = TINNORM_DIR / "diffusive_mm" / f"{SPACE}_preproc_{PREPROC}_{CONN_MODE}_bands.csv"
+    if not csv_path.exists():
+        print(f"  Missing {csv_path} — skipping parsorbitalis LI plot.")
+        return
+
+    df = pd.read_csv(csv_path)
+    df.rename(columns={"subject_ids": "subject_id"}, inplace=True)
+
+    BANDS = [
+        ("theta",   "parsorbitalis-lh_theta",   "parsorbitalis-rh_theta",   r"$\theta$"),
+        ("alpha_1", "parsorbitalis-lh_alpha_1",  "parsorbitalis-rh_alpha_1", r"$\alpha_1$"),
+    ]
+
+    # Compute LI per band and run MWU
+    li_arrays, p_raws = [], []
+    for band_key, lh_col, rh_col, _ in BANDS:
+        if lh_col not in df.columns or rh_col not in df.columns:
+            print(f"  Missing columns {lh_col}/{rh_col} — skipping.")
+            return
+        lh_v = df[lh_col].values.astype(float)
+        rh_v = df[rh_col].values.astype(float)
+        li   = (lh_v - rh_v) / (np.abs(lh_v) + np.abs(rh_v) + 1e-8)
+        li_arrays.append(li)
+        ctrl_li = li[df["group"].values == 0]
+        tin_li  = li[df["group"].values == 1]
+        _, p = mannwhitneyu(ctrl_li, tin_li, alternative="two-sided")
+        p_raws.append(p)
+
+    _, p_fdr, _, _ = multipletests(p_raws, method="fdr_bh")
+
+    fig, axes = plt.subplots(1, 2, figsize=(7, 4.5), constrained_layout=True)
+
+    for ax, (band_key, lh_col, rh_col, band_label), li, pf in \
+            zip(axes, BANDS, li_arrays, p_fdr):
+
+        ctrl_li = li[df["group"].values == 0]
+        tin_li  = li[df["group"].values == 1]
+
+        df_plot = pd.DataFrame({
+            "LI":    np.concatenate([ctrl_li, tin_li]),
+            "Group": ["Control"] * len(ctrl_li) + ["Tinnitus"] * len(tin_li),
+        })
+
+        palette = {"Control": CTRL_COLOR, "Tinnitus": TIN_COLOR}
+        sns.violinplot(data=df_plot, x="Group", y="LI",
+                       palette=palette, inner=None, alpha=0.45, ax=ax, cut=0)
+        sns.stripplot(data=df_plot, x="Group", y="LI",
+                      palette=palette, alpha=0.45, size=3, jitter=True, ax=ax)
+
+        ax.axhline(0, color=CHANCE_COLOR, linestyle="--", lw=1.1)
+
+        # Annotate group means
+        for i, (vals, grp) in enumerate([(ctrl_li, "Control"), (tin_li, "Tinnitus")]):
+            ax.plot(i, vals.mean(), "D", color="white", markeredgecolor="black",
+                    markersize=7, zorder=5)
+
+        stars = ("***" if pf < 0.001 else "**" if pf < 0.01
+                 else "*" if pf < 0.05 else "ns")
+        ax.set_title(f"Parsorbitalis  {band_label}", fontsize=10, style="italic", pad=4)
+        ax.text(0.5, 1.01,
+                f"LI$_{{\\rm ctrl}}$={ctrl_li.mean():+.3f}  "
+                f"LI$_{{\\rm tin}}$={tin_li.mean():+.3f}\n"
+                f"$p_{{\\rm FDR}}$={pf:.2e}  {stars}",
+                transform=ax.transAxes, ha="center", va="bottom",
+                fontsize=7.5, style="italic")
+        ax.set_xlabel("")
+        ax.set_ylabel("Lateralisation Index (LI)", fontsize=9)
+        sns.despine(ax=ax)
+
+        print(f"  {band_key}: LI_ctrl={ctrl_li.mean():+.3f}  "
+              f"LI_tin={tin_li.mean():+.3f}  p_FDR={pf:.3e}")
+
+    fig.suptitle(r"Parsorbitalis band-specific LI  (LI $>$ 0: left-dominant, LI $<$ 0: right-dominant)",
+                 fontsize=9, style="italic")
+
+    fpath = save_dir / "parsorbitalis_li.pdf"
+    fig.savefig(fpath, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  Saved → {fpath}")
+
+
+# ── Combined lateralisation figure (panels f + g merged) ─────────────────────
+
+def plot_lateralization_combined(df_li, save_dir=FIGURES_DIR):
+    """
+    Single-row figure merging the old panels f and g:
+      cols 1-2 : Parsorbitalis LI  (θ, α₁)  — light-lavender background (FPN)
+      cols 3-6 : Auditory ROI LI   (4 ROIs)
+    Box + strip, FDR-corrected stars, shared y-axis, clean spines.
+    → figures/19_network_lateralization/lateralization_combined.pdf
+    """
+    CTRL_C   = "#1f77b4"
+    TIN_C    = "#d62728"
+    PARSO_BG = "#F5EEF8"      # very light lavender → marks FPN / parsorbitalis
+    ZERO_COL = "#9E9E9E"
+    palette  = {"Control": CTRL_C, "Tinnitus": TIN_C}
+
+    # ── Load parsorbitalis band-resolved data ──────────────────────────────────
+    csv_path = (TINNORM_DIR / "diffusive_mm"
+                / f"{SPACE}_preproc_{PREPROC}_{CONN_MODE}_bands.csv")
+    if not csv_path.exists():
+        print(f"  Missing {csv_path} — skipping combined plot.")
+        return
+    df_bands = pd.read_csv(csv_path)
+    df_bands.rename(columns={"subject_ids": "subject_id"}, inplace=True)
+    grp_bands = df_bands["group"].values
+
+    PARSO_BANDS = [
+        ("parsorbitalis-lh_theta",   "parsorbitalis-rh_theta",   r"Parsorbitalis · $\theta$"),
+        ("parsorbitalis-lh_alpha_1", "parsorbitalis-rh_alpha_1", r"Parsorbitalis · $\alpha_1$"),
+    ]
+
+    # ── Build panel specs ──────────────────────────────────────────────────────
+    panels = []
+    for lh_col, rh_col, title in PARSO_BANDS:
+        if lh_col not in df_bands.columns or rh_col not in df_bands.columns:
+            print(f"  Missing {lh_col}/{rh_col} — skipping.")
+            return
+        lh = df_bands[lh_col].values.astype(float)
+        rh = df_bands[rh_col].values.astype(float)
+        li = (lh - rh) / (np.abs(lh) + np.abs(rh) + 1e-8)
+        ctrl_li = li[grp_bands == 0]
+        tin_li  = li[grp_bands == 1]
+        _, p = mannwhitneyu(ctrl_li, tin_li, alternative="two-sided")
+        panels.append(dict(title=title, ctrl=ctrl_li, tin=tin_li,
+                           p_raw=p, is_parso=True))
+
+    auditory_rois = [r for r in AUDITORY_ROIS if r in df_li.columns]
+    ROI_LABELS = {
+        "transversetemporal": "Transverse\nTemporal",
+        "superiortemporal":   "Superior\nTemporal",
+        "supramarginal":      "Supra-\nmarginal",
+        "insula":             "Insula",
+    }
+    for roi in auditory_rois:
+        ctrl_li = df_li[df_li["group"] == 0][roi].dropna().values
+        tin_li  = df_li[df_li["group"] == 1][roi].dropna().values
+        p = 1.0
+        if len(ctrl_li) >= 5 and len(tin_li) >= 5:
+            _, p = mannwhitneyu(ctrl_li, tin_li, alternative="two-sided")
+        panels.append(dict(title=ROI_LABELS.get(roi, roi),
+                           ctrl=ctrl_li, tin=tin_li,
+                           p_raw=p, is_parso=False))
+
+    # FDR across all panels
+    _, p_fdr, _, _ = multipletests([p["p_raw"] for p in panels], method="fdr_bh")
+    for panel, pf in zip(panels, p_fdr):
+        panel["p_fdr"] = pf
+
+    # ── Figure ────────────────────────────────────────────────────────────────
+    n = len(panels)
+    fig, axes = plt.subplots(
+        1, n, figsize=(2.05 * n, 5.2), sharey=True,
+        gridspec_kw={"wspace": 0.06},
+    )
+
+    all_li = np.concatenate([np.concatenate([p["ctrl"], p["tin"]]) for p in panels])
+    y_lo   = np.percentile(all_li, 0.5)
+    y_hi   = np.percentile(all_li, 99.5)
+    pad    = (y_hi - y_lo) * 0.18
+    y_lo  -= pad;  y_hi += pad
+
+    for ax, panel in zip(axes, panels):
+        ctrl_li = panel["ctrl"]
+        tin_li  = panel["tin"]
+        pf      = panel["p_fdr"]
+
+        # Section shading (parsorbitalis only)
+        if panel["is_parso"]:
+            ax.set_facecolor(PARSO_BG)
+
+        df_plot = pd.DataFrame({
+            "LI":    np.concatenate([ctrl_li, tin_li]),
+            "Group": ["Control"] * len(ctrl_li) + ["Tinnitus"] * len(tin_li),
+        })
+
+        # ── Boxplot ───────────────────────────────────────────────────────────
+        sns.boxplot(
+            data=df_plot, x="Group", y="LI", order=["Control", "Tinnitus"],
+            palette=palette, width=0.60, fliersize=0, linewidth=1.1,
+            boxprops=dict(alpha=0.50),
+            medianprops=dict(color="white", linewidth=2.0),
+            whiskerprops=dict(linewidth=1.0, alpha=0.8),
+            capprops=dict(linewidth=1.0, alpha=0.8),
+            ax=ax,
+        )
+
+        # ── Strip ─────────────────────────────────────────────────────────────
+        sns.stripplot(
+            data=df_plot, x="Group", y="LI", order=["Control", "Tinnitus"],
+            palette=palette, size=2.8, alpha=0.32, jitter=0.18,
+            linewidth=0, ax=ax, zorder=3,
+        )
+        ax.set_xlim(-0.4, 1.4)
+
+        # Mean diamond
+        for xi, vals in enumerate([ctrl_li, tin_li]):
+            ax.plot(xi, vals.mean(), "D",
+                    color="white", markeredgecolor="#222222",
+                    markersize=6, markeredgewidth=1.2, zorder=6)
+
+        # Zero reference
+        ax.axhline(0, color=ZERO_COL, linestyle="--", lw=0.9, alpha=0.65, zorder=0)
+
+        # ── Significance bracket ───────────────────────────────────────────────
+        stars = ("***" if pf < 0.001 else "**" if pf < 0.01
+                 else "*" if pf < 0.05 else "ns")
+        y_br  = y_hi - pad * 0.25
+        ax.plot([0, 0, 1, 1], [y_br - pad * 0.10, y_br, y_br, y_br - pad * 0.10],
+                lw=0.8, color="#555555")
+        star_col = "#222222" if stars != "ns" else ZERO_COL
+        ax.text(0.5, y_br + pad * 0.04, stars,
+                ha="center", va="bottom", fontsize=10,
+                fontweight="bold" if stars != "ns" else "normal",
+                color=star_col)
+
+        # Mean values below title
+        ax.text(0.5, -0.02,
+                f"$\\bar{{x}}$: {ctrl_li.mean():+.3f}  /  {tin_li.mean():+.3f}",
+                transform=ax.transAxes, ha="center", va="top",
+                fontsize=6.5, color="#666666", style="italic")
+
+        # ── Axis styling ──────────────────────────────────────────────────────
+        title_col = "#7D3C98" if panel["is_parso"] else "#444444"
+        ax.set_title(panel["title"], fontsize=8.5, style="italic",
+                     pad=4, color=title_col)
+        ax.set_xlabel("")
+        ax.set_ylabel("")
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["Ctrl", "Tin"], fontsize=8)
+        ax.set_ylim(y_lo, y_hi + pad * 0.6)
+
+        for spine in ["top", "right", "left"]:
+            ax.spines[spine].set_visible(False)
+        ax.spines["bottom"].set_color("#CCCCCC")
+        ax.tick_params(left=False, length=3)
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", alpha=0.12, color="#CCCCCC", linewidth=0.6,
+                linestyle="--", zorder=0)
+
+    # Y-label only on leftmost panel
+    axes[0].set_ylabel("Lateralisation Index  (LI)", fontsize=9.5)
+    axes[0].tick_params(left=True, length=3, labelsize=8)
+
+    # Section header labels above the two parsorbitalis panels
+    for ax in axes[:2]:
+        ax.annotate(
+            "FPN · Parsorbitalis",
+            xy=(0.5, 1.0), xycoords="axes fraction",
+            xytext=(0.5, 1.10), textcoords="axes fraction",
+            ha="center", va="bottom", fontsize=7.5,
+            color="#7D3C98", style="italic",
+            annotation_clip=False,
+        )
+
+    fig.suptitle(
+        r"Lateralisation Index  (LI $>$ 0: left-dominant  ·  LI $<$ 0: right-dominant)"
+        "\n◆ = group mean  |  FDR-corrected across all panels",
+        fontsize=8.5, style="italic", color="#444444", y=1.01,
+    )
+
+    fpath = save_dir / "lateralization_combined.pdf"
+    fig.savefig(fpath, bbox_inches="tight")
+    plt.close(fig)
+    print(f"  Saved → {fpath}")
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -478,6 +755,14 @@ if __name__ == "__main__":
     plot_lateralization_violin(df_li, save_dir=FIGURES_DIR, tables_dir=TABLES_DIR)
     print("  Plotting lateralization scatter …")
     plot_lateralization_scatter(df, roi_cols, save_dir=FIGURES_DIR)
+
+    # ── Part C: Parsorbitalis band-specific LI ────────────────────────────
+    print("\n── C. Parsorbitalis band-specific LI ──")
+    plot_parsorbitalis_li(save_dir=FIGURES_DIR)
+
+    # ── Part D: Combined lateralisation figure (panels f + g merged) ──────
+    print("\n── D. Combined lateralisation figure ──")
+    plot_lateralization_combined(df_li, save_dir=FIGURES_DIR)
 
     print(f"\nAll outputs → {RESULTS_DIR}")
     print("Done.")
