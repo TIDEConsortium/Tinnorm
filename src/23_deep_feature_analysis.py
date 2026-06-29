@@ -94,8 +94,8 @@ ROI_TO_NETWORK = {
     "caudalanteriorcingulate": "DMN",
     "caudalmiddlefrontal":    "DAN",
     "cuneus":                 "VIS",
-    "entorhinal":             "DMN",
-    "frontalpole":            "DMN",
+    "entorhinal":             "LIM",
+    "frontalpole":            "LIM",
     "fusiform":               "VAN",
     "inferiorparietal":       "VAN",
     "inferiortemporal":       "VIS",
@@ -107,7 +107,7 @@ ROI_TO_NETWORK = {
     "medialorbitofrontal":    "DMN",
     "middletemporal":         "VAN",
     "paracentral":            "SMN",
-    "parahippocampal":        "DMN",
+    "parahippocampal":        "LIM",
     "parsopercularis":        "FPN",
     "parsorbitalis":          "FPN",
     "parstriangularis":       "FPN",
@@ -122,10 +122,10 @@ ROI_TO_NETWORK = {
     "superiorparietal":       "DAN",
     "superiortemporal":       "SMN",
     "supramarginal":          "VAN",
-    "temporalpole":           "DMN",
+    "temporalpole":           "LIM",
     "transversetemporal":     "SMN",
 }
-NETWORKS      = ["VIS", "SMN", "DAN", "VAN", "FPN", "DMN"]
+NETWORKS      = ["VIS", "SMN", "DAN", "VAN", "LIM", "FPN", "DMN"]
 AUDITORY_ROIS = ["transversetemporal", "superiortemporal", "supramarginal", "insula"]
 
 THI_SEV_ORDER  = ["Slight", "Mild", "Moderate", "Severe", "Catastrophic", "Unknown"]
@@ -309,43 +309,54 @@ def analysis_a_network_band_heatmap(df, df_parsed):
     # Annotation matrix (stars for difference panel)
     annot_diff = pval_fdr_mat.applymap(_stars)
 
-    # ── Three-panel figure ─────────────────────────────────────────────────
+    # ── Single difference panel (Tinnitus − Control) ──────────────────────
     band_tick_labels = [BAND_LABELS.get(b, b) for b in avail_bands]
-    vmax = max(np.nanmax(ctrl_mat.values), np.nanmax(tin_mat.values))
-
-    fig, axes = plt.subplots(1, 3, figsize=(18, 4.5), constrained_layout=True)
-
-    for ax, mat, title in zip(axes[:2], [ctrl_mat, tin_mat],
-                               ["Control", "Tinnitus"]):
-        sns.heatmap(mat.astype(float), ax=ax, cmap="YlOrRd",
-                    vmin=0, vmax=vmax, annot=False,
-                    linewidths=0.4, linecolor="#dddddd",
-                    xticklabels=band_tick_labels,
-                    yticklabels=NETWORKS,
-                    cbar_kws={"label": "Mean deviation", "shrink": 0.8})
-        ax.set_title(title, style="italic", fontsize=12)
-        ax.set_xlabel("Frequency band", fontsize=10)
-        ax.set_ylabel("Yeo-7 Network" if ax is axes[0] else "", fontsize=10)
-        ax.tick_params(axis="x", rotation=45)
-        ax.tick_params(axis="y", rotation=0)
-
-    # Difference panel
+    n_nets  = len(NETWORKS)
+    n_bands = len(avail_bands)
     abs_max = np.nanmax(np.abs(diff_mat.values))
-    sns.heatmap(diff_mat.astype(float), ax=axes[2],
-                cmap="RdBu_r", center=0, vmin=-abs_max, vmax=abs_max,
-                annot=annot_diff, fmt="", annot_kws={"size": 10, "weight": "bold"},
-                linewidths=0.4, linecolor="#dddddd",
-                xticklabels=band_tick_labels, yticklabels=NETWORKS,
-                cbar_kws={"label": "Δ deviation (Tin − Ctrl)", "shrink": 0.8})
-    axes[2].set_title("Tinnitus − Control  (FDR-corrected stars)",
-                      style="italic", fontsize=12)
-    axes[2].set_xlabel("Frequency band", fontsize=10)
-    axes[2].set_ylabel("", fontsize=10)
-    axes[2].tick_params(axis="x", rotation=45)
-    axes[2].tick_params(axis="y", rotation=0)
+
+    fig = plt.figure(figsize=(5.5, 4.2))
+    ax  = fig.add_axes([0.17, 0.14, 0.72, 0.78])
+    cax = fig.add_axes([0.91, 0.14, 0.025, 0.78])
+
+    cmap = plt.cm.RdBu_r.copy()
+    cmap.set_bad("#F0F0F0")
+    im = ax.imshow(diff_mat.values.astype(float),
+                   cmap=cmap, vmin=-abs_max, vmax=abs_max, aspect="auto")
+
+    # Thick black cell separator lines
+    ax.set_xticks(np.arange(-0.5, n_bands, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, n_nets,  1), minor=True)
+    ax.grid(which="minor", color="black", linewidth=2.0, linestyle="-")
+    ax.tick_params(which="minor", length=0)
+
+    # Significance stars per cell
+    for r, net in enumerate(NETWORKS):
+        for c, band in enumerate(avail_bands):
+            stars = annot_diff.loc[net, band] if (net in annot_diff.index and
+                                                   band in annot_diff.columns) else ""
+            if stars:
+                ax.text(c, r, stars, ha="center", va="center",
+                        fontsize=9, color="white", fontweight="bold")
+
+    ax.set_xticks(range(n_bands))
+    ax.set_xticklabels(band_tick_labels, fontsize=9)
+    ax.set_yticks(range(n_nets))
+    ax.set_yticklabels(NETWORKS, fontsize=9)
+    ax.tick_params(which="major", length=0)
+    ax.set_title("Tinnitus − Control  deviation\n(FDR-corrected: * <.05  ** <.01  *** <.001)",
+                 fontsize=9, style="italic", color="#444444", pad=7)
+    ax.set_ylabel("Yeo-7 Network", fontsize=9)
+    ax.set_xlabel("Frequency band", fontsize=9)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    cbar = fig.colorbar(im, cax=cax)
+    cbar.set_label("Δ mean deviation", fontsize=8, labelpad=4)
+    cbar.ax.tick_params(labelsize=7.5)
 
     fpath = FIGURES_DIR / "network_band_heatmap.pdf"
-    fig.savefig(fpath, bbox_inches="tight")
+    fig.savefig(fpath, bbox_inches="tight", dpi=150)
     plt.close(fig)
     print(f"  Saved → {fpath}")
 
