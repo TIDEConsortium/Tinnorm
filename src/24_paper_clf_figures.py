@@ -17,6 +17,7 @@ Run from src/:  python 24_paper_clf_figures.py
 """
 
 import json
+import re
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -64,6 +65,38 @@ GROUP_NAMES = {
     "e": "Ensemble",
 }
 CHANCE_COLOR = "#9E9E9E"
+
+# ── Yeo-7 network constants (for SHAP label coloring) ─────────────────────────
+_NETWORK_COLORS = {
+    "FPN": "#9B59B6", "DAN": "#3498DB", "DMN": "#E74C3C",
+    "VAN": "#1ABC9C", "LIM": "#26A69A", "SMN": "#F39C12", "VIS": "#95A5A6",
+}
+_BAND_LABELS = {
+    "delta": "δ", "theta": "θ",
+    "alpha_0": "α₀", "alpha_1": "α₁", "alpha_2": "α₂",
+    "beta_0": "β₀", "beta_1": "β₁", "beta_2": "β₂", "beta_3": "β₃",
+    "gamma": "γ",
+}
+_ROI_TO_NETWORK = {
+    "bankssts": "VAN", "caudalanteriorcingulate": "DMN",
+    "caudalmiddlefrontal": "DAN", "cuneus": "VIS",
+    "entorhinal": "LIM", "fusiform": "VIS",
+    "inferiorparietal": "DAN", "inferiortemporal": "VAN",
+    "isthmuscingulate": "DMN", "lateraloccipital": "VIS",
+    "lateralorbitofrontal": "FPN", "lingual": "VIS",
+    "medialorbitofrontal": "DMN", "middletemporal": "VAN",
+    "parahippocampal": "LIM", "paracentral": "SMN",
+    "parsopercularis": "FPN", "parsorbitalis": "FPN",
+    "parstriangularis": "FPN", "pericalcarine": "VIS",
+    "postcentral": "SMN", "posteriorcingulate": "DMN",
+    "precentral": "SMN", "precuneus": "DMN",
+    "rostralanteriorcingulate": "DMN", "rostralmiddlefrontal": "FPN",
+    "superiorfrontal": "FPN", "superiorparietal": "DAN",
+    "superiortemporal": "VAN", "supramarginal": "VAN",
+    "frontalpole": "LIM", "temporalpole": "LIM",
+    "transversetemporal": "VAN", "insula": "VAN",
+}
+_FEAT_PAT = re.compile(r'^(.+)-(lh|rh)_(.+)$')
 
 _MODE_SHORT = {
     "diffusive_mm_bands": "dev-bands",
@@ -244,48 +277,72 @@ def plot_auc_ranking(scenarios: dict) -> tuple:
     n     = len(df)
     y_pos = np.arange(n)
 
-    fig, ax = plt.subplots(figsize=(8, max(4, n * 0.26 + 1.5)), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(8.5, max(5, n * 0.32 + 1.5)), constrained_layout=True)
+
+    # Alternating row backgrounds
+    for i in range(n):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.46, i + 0.46, color="#F6F6F6", zorder=0)
 
     for i, row in df.iterrows():
         is_ens = row["is_ensemble"]
-        ax.barh(i, row["auc"], height=0.5,
-                color=row["color"], alpha=0.88, zorder=2,
-                linewidth=1.2 if is_ens else 0,
-                edgecolor=row["color"] if is_ens else "none",
-                linestyle="--" if is_ens else "-")
+        color  = row["color"]
+        auc_v  = row["auc"]
+        f_min  = row["fold_min"]
+        f_max  = row["fold_max"]
 
-    # Error bars: fold min–max
-    xerr_lo = np.clip(df["auc"].values - df["fold_min"].values, 0, None)
-    xerr_hi = np.clip(df["fold_max"].values - df["auc"].values, 0, None)
-    ax.errorbar(df["auc"].values, y_pos,
-                xerr=[xerr_lo, xerr_hi],
-                fmt="none", color="#333333", lw=1.1, capsize=2.5, zorder=3)
+        # Stem from chance line to AUC
+        ax.plot([0.5, auc_v], [i, i], color=color, lw=2.0 if not is_ens else 1.5,
+                alpha=0.82, solid_capstyle="round", zorder=2,
+                linestyle="-" if not is_ens else "--")
 
-    ax.axvline(0.5, color=CHANCE_COLOR, lw=1.2, linestyle="--")
+        # Fold range whiskers
+        if f_min < f_max:
+            ax.plot([f_min, f_max], [i, i], color="#555555", lw=1.0, alpha=0.45, zorder=1)
+            ax.scatter([f_min, f_max], [i, i], color="#555555", s=14, alpha=0.5, zorder=3)
+
+        # Head marker — diamond for ensemble, circle for single
+        marker = "D" if is_ens else "o"
+        ax.scatter([auc_v], [i], color=color, s=68, marker=marker, zorder=5,
+                   edgecolors="white", linewidths=1.0)
+
+        # AUC value label — placed just past the fold max to avoid overlap
+        label_x = max(f_max, auc_v) + 0.007
+        ax.text(label_x, i, f"{auc_v:.3f}", va="center", fontsize=7.5,
+                color=color, fontweight="bold")
+
+    # Chance reference
+    ax.axvline(0.5, color=CHANCE_COLOR, lw=1.0, linestyle="--", alpha=0.65, zorder=1)
+    ax.text(0.502, -0.6, "chance", fontsize=7, color=CHANCE_COLOR, style="italic", va="top")
 
     # Ensemble divider
     single_pos = y_pos[~df["is_ensemble"].values]
     ens_pos    = y_pos[df["is_ensemble"].values]
     if len(single_pos) and len(ens_pos):
         div_y = (single_pos.max() + ens_pos.min()) / 2
-        ax.axhline(div_y, color="#555555", lw=1.0, linestyle=":", zorder=4, alpha=0.7)
-        ax.text(0.31, div_y + 0.08, "── ensemble (probability average) ──",
-                fontsize=7, color="#555555", va="bottom", style="italic")
+        ax.axhline(div_y, color="#BBBBBB", lw=0.9, linestyle=":", zorder=4)
+        ax.text(0.31, div_y + 0.12, "soft-voting ensemble ◆",
+                fontsize=7, color="#888888", va="bottom", style="italic")
 
     ax.set_yticks(y_pos)
     ax.set_yticklabels(df["readable_label"].values, fontsize=8)
-    ax.set_xlabel("ROC-AUC", fontsize=11)
-    ax.set_title("All scenarios — AUC ranking\n(error bars: per-site fold range)",
-                 style="italic", fontsize=11)
-    ax.set_xlim(0.3, 0.90)
-    ax.grid(axis="x", alpha=0.25, zorder=1)
-    _despine(ax)
+    ax.set_xlabel("ROC-AUC", fontsize=10)
+    ax.set_title("All scenarios — AUC ranking",
+                 style="italic", fontsize=10, color="#444444")
+    ax.text(0.99, -0.045, "tick marks: per-site LOSO fold range",
+            transform=ax.transAxes, ha="right", fontsize=6.5,
+            color="#AAAAAA", style="italic")
+    ax.set_xlim(0.30, 0.94)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, labelsize=8, length=3)
 
     _save(fig, FIGURES_DIR / "all_scenarios_auc_ranking.pdf")
 
-    # Identify best single-model scenario and its bar colour
-    single_df    = df[~df["is_ensemble"]]
-    best_row     = single_df.loc[single_df["auc"].idxmax()]
+    single_df = df[~df["is_ensemble"]]
+    best_row  = single_df.loc[single_df["auc"].idxmax()]
     return df, best_row["label"], best_row["color"]
 
 
@@ -330,16 +387,15 @@ def plot_best_scenario_panel(label: str, sc: dict, bar_color):
 
     fpr, tpr, _ = roc_curve(y, y_prob)
     ax_roc.plot(fpr, tpr, color=bar_color, lw=2.5, zorder=4)
-    ax_roc.fill_between(fpr, tpr, alpha=0.10, color=bar_color, zorder=1)
+    ax_roc.fill_between(fpr, tpr, alpha=0.06, color=bar_color, zorder=1)
     ax_roc.text(0.97, 0.06, f"AUC = {real_auc:.3f}",
                 ha="right", va="bottom", fontsize=9, style="italic", color=bar_color,
                 transform=ax_roc.transAxes)
     ax_roc.set(xlabel="False Positive Rate", ylabel="True Positive Rate")
-    ax_roc.set_title("ROC curve", style="italic")
-    _despine(ax_roc)
+    ax_roc.set_title("ROC curve", style="italic", color="#444444")
 
     # ── PR — dashed per-site + bold overall ───────────────────────────────────
-    ax_pr.axhline(y.mean(), linestyle=":", color=CHANCE_COLOR, lw=1.2)
+    ax_pr.axhline(y.mean(), linestyle=":", color=CHANCE_COLOR, lw=1.0, alpha=0.7)
 
     if sites is not None:
         for site in sorted(np.unique(sites)):
@@ -348,7 +404,7 @@ def plot_best_scenario_panel(label: str, sc: dict, bar_color):
                 continue
             try:
                 prec_s, rec_s, _ = precision_recall_curve(y[mask], y_prob[mask])
-                ax_pr.plot(rec_s, prec_s, color=bar_color, lw=1.1, alpha=0.35,
+                ax_pr.plot(rec_s, prec_s, color=bar_color, lw=1.0, alpha=0.25,
                            linestyle="--", zorder=2)
             except Exception:
                 pass
@@ -356,13 +412,19 @@ def plot_best_scenario_panel(label: str, sc: dict, bar_color):
     prec, rec, _ = precision_recall_curve(y, y_prob)
     ap = auc(rec, prec)
     ax_pr.plot(rec, prec, color=bar_color, lw=2.5, zorder=4)
-    ax_pr.fill_between(rec, prec, alpha=0.10, color=bar_color, zorder=1)
+    ax_pr.fill_between(rec, prec, alpha=0.06, color=bar_color, zorder=1)
     ax_pr.text(0.03, 0.06, f"AP = {ap:.3f}",
                ha="left", va="bottom", fontsize=9, style="italic", color=bar_color,
                transform=ax_pr.transAxes)
     ax_pr.set(xlabel="Recall", ylabel="Precision")
-    ax_pr.set_title("Precision–Recall", style="italic")
-    _despine(ax_pr)
+    ax_pr.set_title("Precision–Recall", style="italic", color="#444444")
+
+    for ax in (ax_roc, ax_pr):
+        ax.set_axisbelow(True)
+        ax.grid(True, alpha=0.12, color="#CCCCCC", linewidth=0.6, linestyle="--")
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.tick_params(labelsize=8.5, length=0)
 
     readable = _readable_label(label, sc.get("params", {}))
     fig.suptitle(f"Best scenario: {readable}", style="italic", fontsize=11)
@@ -410,7 +472,6 @@ def _roc_pr_panel_paper(series_list: list, title: str, fname_stem: str,
     )
 
     for label, color, y, y_prob in series_list:
-        # Per-site dashed lines (same colour as overall, thinner, transparent)
         if sites is not None:
             for site in sorted(np.unique(sites)):
                 mask = sites == site
@@ -418,29 +479,40 @@ def _roc_pr_panel_paper(series_list: list, title: str, fname_stem: str,
                     continue
                 try:
                     fpr_s, tpr_s, _ = roc_curve(y[mask], y_prob[mask])
-                    ax_roc.plot(fpr_s, tpr_s, color=color, lw=0.9,
-                                alpha=0.35, linestyle="--", zorder=2)
+                    ax_roc.plot(fpr_s, tpr_s, color=color, lw=0.8,
+                                alpha=0.22, linestyle="--", zorder=2)
                     prec_s, rec_s, _ = precision_recall_curve(y[mask], y_prob[mask])
-                    ax_pr.plot(rec_s, prec_s, color=color, lw=0.9,
-                               alpha=0.35, linestyle="--", zorder=2)
+                    ax_pr.plot(rec_s, prec_s, color=color, lw=0.8,
+                               alpha=0.22, linestyle="--", zorder=2)
                 except Exception:
                     pass
 
         auc_val = roc_auc_score(y, y_prob)
         fpr, tpr, _ = roc_curve(y, y_prob)
-        ax_roc.plot(fpr, tpr, color=color, lw=2.5, zorder=4,
-                    label=f"{label}  (AUC={auc_val:.3f})")
+        ax_roc.fill_between(fpr, tpr, alpha=0.04, color=color, zorder=1)
+        ax_roc.plot(fpr, tpr, color=color, lw=2.2, zorder=4,
+                    label=f"{label}   AUC={auc_val:.3f}")
 
         prec, rec, _ = precision_recall_curve(y, y_prob)
         ap = auc(rec, prec)
-        ax_pr.plot(rec, prec, color=color, lw=2.5, zorder=4,
-                   label=f"{label}  (AP={ap:.3f})")
+        ax_pr.fill_between(rec, prec, alpha=0.04, color=color, zorder=1)
+        ax_pr.plot(rec, prec, color=color, lw=2.2, zorder=4,
+                   label=f"{label}   AP={ap:.3f}")
 
     for ax, xl, yl in [(ax_roc, "False Positive Rate", "True Positive Rate"),
                         (ax_pr,  "Recall",              "Precision")]:
         ax.set(xlabel=xl, ylabel=yl)
-        ax.set_title(title, style="italic", fontsize=10)
-        _despine(ax)
+        ax.set_title(title, style="italic", fontsize=10, color="#444444")
+        ax.set_axisbelow(True)
+        ax.grid(True, alpha=0.12, color="#CCCCCC", linewidth=0.6, linestyle="--")
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.tick_params(labelsize=8.5, length=0)
+
+    # Legend only on ROC panel; PR panel is self-evident
+    ax_roc.legend(fontsize=7.5, loc="lower right", frameon=False,
+                  handlelength=1.5, labelspacing=0.4,
+                  prop={"style": "italic", "size": 7.5})
 
     _save(fig, FIGURES_DIR / f"{fname_stem}.pdf")
 
@@ -516,7 +588,7 @@ def _load_shap_data() -> dict | None:
 
 # ── Figure 3: SHAP beeswarm summary ───────────────────────────────────────────
 
-def plot_shap_summary_paper(shap_vals, X, y, top_k: int = 12):
+def plot_shap_summary_paper(shap_vals, X, y, top_k: int = 15):
     if not _SHAP_AVAILABLE:
         return
     shap_tinnitus = shap_vals[:, :, 1]
@@ -526,19 +598,75 @@ def plot_shap_summary_paper(shap_vals, X, y, top_k: int = 12):
         data=X.values,
         feature_names=list(X.columns),
     )
-    # Blue (low) → near-white → red (high feature value)
+    # Blue (low) → white → red (high feature value)
     cmap = LinearSegmentedColormap.from_list(
-        "shap_feat", ["#2471A3", "#D6EAF8", "#F9F9F9", "#FADBD8", "#C0392B"]
+        "shap_feat", ["#2471A3", "#85C1E9", "#F9F9F9", "#F1948A", "#C0392B"]
     )
-    # Do NOT use constrained_layout — shap calls tight_layout internally
-    fig, _ = plt.subplots(figsize=(8, 6.5))
-    shap.summary_plot(expl, X, max_display=top_k, cmap=cmap, alpha=0.65,
+
+    # shap renders into whatever is current — create the figure first
+    plt.figure(figsize=(9.5, max(5.5, top_k * 0.52)))
+    shap.summary_plot(expl, X, max_display=top_k, cmap=cmap, alpha=0.72,
                       show=False, plot_size=None)
-    ax = plt.gca()
-    ax.spines[["right", "top"]].set_visible(False)
-    ax.spines["left"].set_linewidth(1.5)
-    ax.spines["bottom"].set_linewidth(1.5)
-    ax.tick_params(width=1.5, length=4)
+
+    fig = plt.gcf()
+    # The beeswarm axes is always the first axes; colorbar is a second axes
+    ax  = fig.axes[0]
+
+    # ── Y-tick labels: colour by network, replace underscore band with symbol ──
+    new_labels = []
+    new_colors = []
+    for ytick in ax.get_yticklabels():
+        txt = ytick.get_text()
+        m   = _FEAT_PAT.match(txt)
+        if m:
+            roi, hemi, band = m.groups()
+            net     = _ROI_TO_NETWORK.get(roi, "?")
+            net_col = _NETWORK_COLORS.get(net, "#444444")
+            band_sym = _BAND_LABELS.get(band, band)
+            new_labels.append(f"{roi}-{hemi}  ·  {band_sym}  [{net}]")
+            new_colors.append(net_col)
+        else:
+            new_labels.append(txt)
+            new_colors.append("#444444")
+
+    ax.set_yticklabels(new_labels, fontsize=8.5)
+    for ytick, col in zip(ax.get_yticklabels(), new_colors):
+        ytick.set_color(col)
+        ytick.set_fontweight("bold")
+
+    # ── Alternating row backgrounds ────────────────────────────────────────────
+    n_shown = min(top_k, len(new_labels))
+    for i in range(n_shown):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.48, i + 0.48, color="#F5F5F5", zorder=0)
+
+    # ── Spine and grid cleanup ─────────────────────────────────────────────────
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3)
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", alpha=0.14, color="#CCCCCC", linewidth=0.7,
+            linestyle="--", zorder=0)
+
+    # ── Title and x-label ─────────────────────────────────────────────────────
+    ax.set_title(
+        f"SHAP beeswarm — top {top_k} features  (tinnitus class)\n"
+        "label colour = Yeo-7 network  ·  dot colour = feature value",
+        fontsize=9.5, style="italic", color="#444444", pad=10,
+    )
+    ax.set_xlabel(
+        "SHAP value  (positive → pushes prediction toward tinnitus)",
+        fontsize=9.5,
+    )
+
+    # ── Style the colorbar text ────────────────────────────────────────────────
+    if len(fig.axes) > 1:
+        cax = fig.axes[-1]
+        cax.set_ylabel("Feature value", fontsize=8.5, labelpad=4)
+        cax.tick_params(labelsize=7.5)
+
+    fig.tight_layout()
     _save(fig, FIGURES_DIR / "shap_summary.pdf")
 
 
@@ -562,39 +690,330 @@ def plot_shap_fold_stability_paper(shap_vals, X, sites, fold_membership,
     df_stab = pd.DataFrame(rows)
 
     unique_sites = sorted(df_stab["site"].unique())
-    site_palette = dict(zip(unique_sites,
-                            sns.color_palette("husl", len(unique_sites))))
-    box_edge = "#2C3E50"
+    # Viridis palette matching per-site AUC bar chart
+    viridis_cols  = sns.color_palette("viridis", len(unique_sites))
+    site_palette  = dict(zip(unique_sites, viridis_cols))
 
-    fig, ax = plt.subplots(figsize=(7.5, 6.5), constrained_layout=True)
+    fig, ax = plt.subplots(figsize=(7.5, max(5.5, top_k * 0.42)),
+                           constrained_layout=True)
+
+    # Alternating row backgrounds
+    for i, _ in enumerate(top_names):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.46, i + 0.46, color="#F5F5F5", zorder=0)
 
     sns.boxplot(data=df_stab, x="mean_abs_shap", y="feature",
-                order=top_names, fill=False, color=box_edge,
-                linewidth=1.6, fliersize=0, width=0.55,
-                medianprops={"color": box_edge, "linewidth": 2.5,
+                order=top_names, fill=False, color="#555555",
+                linewidth=1.2, fliersize=0, width=0.45,
+                medianprops={"color": "#222222", "linewidth": 2.0,
                              "solid_capstyle": "round"},
                 ax=ax)
     sns.stripplot(data=df_stab, x="mean_abs_shap", y="feature",
                   order=top_names, hue="site", palette=site_palette,
-                  alpha=0.88, size=7.5, jitter=0.25,
-                  linewidth=0.5, edgecolor="white", ax=ax)
+                  alpha=0.90, size=8, jitter=0.22,
+                  linewidth=0.6, edgecolor="white", ax=ax, zorder=4)
 
     ax.set_axisbelow(True)
-    ax.grid(axis="x", color="#DDDDDD", linewidth=0.8, zorder=0)
-    ax.spines[["right", "top"]].set_visible(False)
-    ax.spines["left"].set_linewidth(1.5)
-    ax.spines["bottom"].set_linewidth(1.5)
-    ax.tick_params(width=1.5, length=4)
-    ax.set_xlabel("Mean |SHAP| (tinnitus class)", fontsize=11)
+    ax.grid(axis="x", alpha=0.15, color="#CCCCCC", linewidth=0.7,
+            linestyle="--", zorder=0)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3, labelsize=8.5)
+
+    ax.set_xlabel("Mean |SHAP|  (tinnitus class)", fontsize=10)
     ax.set_ylabel("")
-    ax.set_title(f"Feature importance stability across LOSO folds\n"
-                 f"(top {top_k} features — each dot = one held-out site)",
-                 style="italic", fontsize=10)
-    ax.legend(title="Held-out site", frameon=False, fontsize="x-small",
-              title_fontsize="x-small",
+    ax.set_title(f"SHAP stability across LOSO folds  (top {top_k} features)\n"
+                 "each dot = one held-out site",
+                 style="italic", fontsize=9.5, color="#444444")
+
+    # Compact italic legend, coloured by viridis palette
+    handles = [plt.Line2D([0], [0], marker="o", color="w",
+                           markerfacecolor=site_palette[s], markersize=7,
+                           label=s, markeredgecolor="white")
+               for s in unique_sites]
+    ax.legend(handles=handles, title="Site", frameon=False,
+              fontsize=7.5, title_fontsize=8,
+              prop={"style": "italic", "size": 7.5},
               bbox_to_anchor=(1.01, 1), loc="upper left")
 
     _save(fig, FIGURES_DIR / "shap_fold_stability.pdf")
+
+
+# ── Figure 3+4 combined: SHAP beeswarm | fold stability ──────────────────────
+
+def plot_shap_combined_paper(shap_vals, X, y, sites, fold_membership,
+                              top_k: int = 15):
+    """
+    Left: SHAP's own summary_plot rendered into a same-height temp figure,
+    saved to a PNG buffer, then embedded in the combined figure.
+    Right: fold stability at numeric y positions matching SHAP's layout,
+    placed at the same normalized y-range as the SHAP data axes so rows align.
+    """
+    import io
+    if not _SHAP_AVAILABLE:
+        return
+
+    shap_tinnitus = shap_vals[:, :, 1]
+    global_mean   = np.abs(shap_tinnitus).mean(axis=0)
+    top_idxs      = np.argsort(global_mean)[::-1][:top_k]
+    top_names     = list(X.columns[top_idxs])
+
+    unique_folds = np.unique(fold_membership)
+    fold_sites   = {f: np.unique(sites[fold_membership == f])[0]
+                    for f in unique_folds}
+    unique_sites  = sorted(set(fold_sites.values()))
+    viridis_cols  = sns.color_palette("viridis", len(unique_sites))
+    site_palette  = dict(zip(unique_sites, viridis_cols))
+
+    shap_fig_w = 11.0
+    fig_h      = max(7.0, top_k * 0.55)
+
+    # ── Step 1: render SHAP beeswarm into a temp figure of the same HEIGHT ──
+    expl = shap.Explanation(
+        values=shap_tinnitus,
+        base_values=np.zeros(len(y)),
+        data=X.values,
+        feature_names=list(X.columns),
+    )
+    cmap_shap = LinearSegmentedColormap.from_list(
+        "shap_feat", ["#2471A3", "#85C1E9", "#F9F9F9", "#F1948A", "#C0392B"])
+
+    plt.figure(figsize=(shap_fig_w, fig_h))
+    shap.summary_plot(expl, X, max_display=top_k, cmap=cmap_shap, alpha=0.72,
+                      show=False, plot_size=None)
+    tmp_fig  = plt.gcf()
+    shap_ax  = tmp_fig.axes[0]
+
+    # Style y-tick labels (network colour + band symbol)
+    new_labels, new_colors = [], []
+    for ytick in shap_ax.get_yticklabels():
+        txt = ytick.get_text()
+        m   = _FEAT_PAT.match(txt)
+        if m:
+            roi, hemi, band = m.groups()
+            net      = _ROI_TO_NETWORK.get(roi, "?")
+            net_col  = _NETWORK_COLORS.get(net, "#444444")
+            band_sym = _BAND_LABELS.get(band, band)
+            new_labels.append(f"{roi}-{hemi}  ·  {band_sym}  [{net}]")
+            new_colors.append(net_col)
+        else:
+            new_labels.append(txt); new_colors.append("#444444")
+    shap_ax.set_yticklabels(new_labels, fontsize=8.5)
+    for ytick, col in zip(shap_ax.get_yticklabels(), new_colors):
+        ytick.set_color(col); ytick.set_fontweight("bold")
+
+    # Record SHAP's y-limits and axes position BEFORE adding bands
+    shap_ylim    = shap_ax.get_ylim()   # e.g. (-1, top_k)
+    shap_ax_pos  = shap_ax.get_position()  # Bbox in normalised fig coords
+
+    # Alternating row bands — added after recording ylim so they don't affect it
+    # In SHAP: y=0 = least important (bottom), y=top_k-1 = most important (top)
+    # Map: top_names[i] → y = top_k-1-i; want i=0 (most important) → gray
+    for j in range(top_k):
+        if (top_k - 1 - j) % 2 == 0:
+            shap_ax.axhspan(j - 0.5, j + 0.5, color="#F5F5F5", zorder=0)
+
+    for spine in ["top", "right", "left"]:
+        shap_ax.spines[spine].set_visible(False)
+    shap_ax.spines["bottom"].set_color("#CCCCCC")
+    shap_ax.tick_params(left=False, length=3)
+    shap_ax.set_axisbelow(True)
+    shap_ax.grid(axis="x", alpha=0.14, color="#CCCCCC", linewidth=0.7,
+                 linestyle="--", zorder=0)
+    shap_ax.set_title(
+        f"SHAP beeswarm — top {top_k} features  (tinnitus class)\n"
+        "label colour = Yeo-7 network  ·  dot colour = feature value",
+        fontsize=9.5, style="italic", color="#444444", pad=10)
+    shap_ax.set_xlabel(
+        "SHAP value  (positive → pushes prediction toward tinnitus)", fontsize=9.5)
+    if len(tmp_fig.axes) > 1:
+        cax = tmp_fig.axes[-1]
+        cax.set_ylabel("Feature value", fontsize=8.5, labelpad=4)
+        cax.tick_params(labelsize=7.5)
+
+    # Save at the exact canvas size (no bbox_inches="tight") to preserve
+    # the normalised axes coordinates for alignment
+    buf = io.BytesIO()
+    tmp_fig.savefig(buf, dpi=180)
+    plt.close(tmp_fig)
+    buf.seek(0)
+    shap_img = plt.imread(buf)
+
+    # ── Step 2: combined figure ───────────────────────────────────────────
+    # Both figures are fig_h tall → normalised y-coords transfer directly.
+    right_fig_w = 7.0
+    combined_w  = shap_fig_w + right_fig_w
+    left_frac   = shap_fig_w / combined_w   # fraction of combined width
+
+    fig = plt.figure(figsize=(combined_w, fig_h))
+
+    # Left: SHAP image occupying the same physical area as the temp figure
+    ax_l = fig.add_axes([0.0, 0.0, left_frac, 1.0])
+    ax_l.imshow(shap_img, aspect="auto", interpolation="lanczos")
+    ax_l.axis("off")
+
+    # Right: axes whose y-range matches shap_ax_pos exactly
+    gap          = 0.015
+    right_margin = 0.10
+    ax_r = fig.add_axes([
+        left_frac + gap,
+        shap_ax_pos.y0,
+        1.0 - left_frac - gap - right_margin,
+        shap_ax_pos.height,
+    ])
+
+    # ── Fold stability in ax_r ────────────────────────────────────────────
+    # top_names[i] (most important first) → y_pos = top_k-1-i (matches SHAP)
+    rng_strip = np.random.RandomState(0)
+
+    for i, (feat, idx) in enumerate(zip(top_names, top_idxs)):
+        y_pos      = top_k - 1 - i
+        fold_vals  = [np.abs(shap_tinnitus[fold_membership == f]).mean(axis=0)[idx]
+                      for f in unique_folds]
+        fold_colors = [site_palette[fold_sites[f]] for f in unique_folds]
+
+        ax_r.boxplot(
+            [fold_vals], vert=False, positions=[y_pos], widths=0.42,
+            patch_artist=False, showfliers=False,
+            medianprops={"color": "#222222", "linewidth": 2.0,
+                         "solid_capstyle": "round"},
+            boxprops={"color": "#555555", "linewidth": 1.2},
+            whiskerprops={"color": "#555555", "linewidth": 1.2},
+            capprops={"color": "#555555", "linewidth": 1.2},
+        )
+        for v, col in zip(fold_vals, fold_colors):
+            jy = rng_strip.uniform(-0.22, 0.22)
+            ax_r.plot(v, y_pos + jy, "o", color=col, markersize=8, alpha=0.90,
+                      markeredgecolor="white", markeredgewidth=0.6, zorder=4)
+
+    # Bands at same y positions as SHAP
+    for j in range(top_k):
+        if (top_k - 1 - j) % 2 == 0:
+            ax_r.axhspan(j - 0.5, j + 0.5, color="#F5F5F5", zorder=0)
+
+    ax_r.set_ylim(shap_ylim)   # exact match with SHAP's y-range
+    ax_r.set_yticks([])
+    ax_r.set_axisbelow(True)
+    ax_r.grid(axis="x", alpha=0.15, color="#CCCCCC", linewidth=0.7,
+              linestyle="--", zorder=0)
+    for spine in ["top", "right", "left"]:
+        ax_r.spines[spine].set_visible(False)
+    ax_r.spines["bottom"].set_color("#CCCCCC")
+    ax_r.tick_params(left=False, length=3, labelsize=8.5)
+    ax_r.set_xlabel("Mean |SHAP|  (tinnitus class)", fontsize=10)
+    ax_r.set_title(f"SHAP stability across LOSO folds  (top {top_k})\n"
+                   "each dot = one held-out site",
+                   style="italic", fontsize=9.5, color="#444444")
+
+    handles = [plt.Line2D([0], [0], marker="o", color="w",
+                           markerfacecolor=site_palette[s], markersize=7,
+                           label=s, markeredgecolor="white")
+               for s in unique_sites]
+    ax_r.legend(handles=handles, title="Site", frameon=False,
+                fontsize=7.5, title_fontsize=8,
+                prop={"style": "italic", "size": 7.5},
+                bbox_to_anchor=(1.01, 1), loc="upper left")
+
+    _save(fig, FIGURES_DIR / "shap_combined.pdf")
+
+
+# ── Ensemble comparison panel ─────────────────────────────────────────────────
+
+def plot_ensemble_comparison(scenarios: dict):
+    """
+    Bar chart comparing best single-model AUC vs soft-voting ensemble AUC
+    for the top-3 and top-5 scenarios.
+    Saved to results/figures/24_paper_clf/ensemble_comparison.pdf
+    """
+    df = build_ranking_df(scenarios)
+    if df.empty:
+        print("  No scenarios found — skipping ensemble comparison.")
+        return
+
+    single_df = df[~df["is_ensemble"]].sort_values("auc", ascending=False)
+    ens_df    = df[ df["is_ensemble"]].sort_values("auc", ascending=False)
+
+    if single_df.empty:
+        print("  No single-model scenarios — skipping.")
+        return
+
+    best_row   = single_df.iloc[0]
+    best_auc   = best_row["auc"]
+    best_color = best_row["color"]
+    best_label = best_row["readable_label"]
+
+    # Collect entries: best single + ensemble rows (by label substring)
+    entries = [{"label": f"Best single\n({best_label})",
+                "auc": best_auc,
+                "fold_min": best_row["fold_min"],
+                "fold_max": best_row["fold_max"],
+                "color": best_color,
+                "is_best": True}]
+
+    for _, row in ens_df.iterrows():
+        entries.append({
+            "label": row["readable_label"],
+            "auc": row["auc"],
+            "fold_min": row["fold_min"],
+            "fold_max": row["fold_max"],
+            "color": GROUP_COLORS["e"],
+            "is_best": False,
+        })
+
+    if len(entries) < 2:
+        print("  No ensemble scenarios available — skipping.")
+        return
+
+    # Use muted distinct colors: best single in its own color, ensembles in cool blues
+    ENS_PALETTE = ["#2E86C1", "#1A5276", "#154360"]
+
+    fig, ax = plt.subplots(figsize=(max(4.5, len(entries) * 1.6), 4.8),
+                           constrained_layout=True)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", alpha=0.15, color="#CCCCCC", linewidth=0.8)
+
+    x_pos = np.arange(len(entries))
+    for i, e in enumerate(entries):
+        color  = e["color"] if e["is_best"] else ENS_PALETTE[min(i - 1, len(ENS_PALETTE) - 1)]
+        alpha  = 0.85 if e["is_best"] else 0.80
+        edge   = "#FFFFFF"
+        lw     = 2.0 if e["is_best"] else 0
+
+        ax.bar(i, e["auc"], width=0.52, color=color, alpha=alpha,
+               linewidth=lw, edgecolor="#333333" if e["is_best"] else edge, zorder=2)
+
+        err_lo = e["auc"] - e["fold_min"]
+        err_hi = e["fold_max"] - e["auc"]
+        top    = e["fold_max"] if err_hi > 0 else e["auc"]
+        if err_lo > 0 or err_hi > 0:
+            ax.errorbar(i, e["auc"], yerr=[[err_lo], [err_hi]],
+                        fmt="none", color="#444444", capsize=3.5, lw=1.2, zorder=3)
+
+        # Place text above the CI upper bound to avoid overlap
+        ax.text(i, top + 0.008, f'{e["auc"]:.3f}',
+                ha="center", va="bottom", fontsize=8.5,
+                fontweight="bold", color=color)
+
+    ax.axhline(best_auc, color=best_color, lw=1.0, ls="--", alpha=0.4, zorder=1)
+    ax.text(len(entries) - 0.5, best_auc + 0.002, f"best single ({best_auc:.3f})",
+            ha="right", va="bottom", fontsize=7, color=best_color, style="italic")
+
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels([e["label"] for e in entries], fontsize=8.5)
+    ax.set_ylabel("ROC-AUC  (LOSO)", fontsize=10)
+    ax.set_ylim(max(0, best_auc - 0.10), min(1.0, best_auc + 0.10))
+    ax.set_title("Soft-voting ensemble vs. best single-model scenario",
+                 fontsize=10, style="italic", color="#444444")
+
+    for spine in ["top", "right"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["left"].set_color("#CCCCCC")
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(length=3)
+
+    _save(fig, FIGURES_DIR / "ensemble_comparison.pdf")
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
@@ -618,6 +1037,9 @@ if __name__ == "__main__":
         plot_best_scenario_panel(best_label, scenarios[best_label], best_color)
     else:
         print("  Could not identify best scenario.")
+
+    print("\nFigure 2d: Ensemble comparison panel …")
+    plot_ensemble_comparison(scenarios)
 
     shared_sites = _load_shared_sites()
     print(f"  Shared site array: {len(shared_sites) if shared_sites is not None else 'unavailable'} subjects")
@@ -645,9 +1067,12 @@ if __name__ == "__main__":
     shap_data = _load_shap_data()
     if shap_data is not None:
         plot_shap_summary_paper(
-            shap_data["shap_vals"], shap_data["X"], shap_data["y"], top_k=12)
+            shap_data["shap_vals"], shap_data["X"], shap_data["y"], top_k=15)
         plot_shap_fold_stability_paper(
             shap_data["shap_vals"], shap_data["X"],
+            shap_data["sites"], shap_data["fold_membership"], top_k=15)
+        plot_shap_combined_paper(
+            shap_data["shap_vals"], shap_data["X"], shap_data["y"],
             shap_data["sites"], shap_data["fold_membership"], top_k=15)
     else:
         print("  Skipping SHAP figures.")
