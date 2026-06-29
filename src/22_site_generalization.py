@@ -202,43 +202,72 @@ def run_loso_per_site(X, y, sites):
 # ── Plot A(a): Horizontal bar chart sorted by AUC ────────────────────────────
 
 def plot_site_auc_bar(site_results, save_dir=FIGURES_DIR):
-    """Horizontal bar chart sorted by AUC with bootstrap CI error bars."""
+    """Lollipop chart sorted by AUC with bootstrap CI whiskers."""
     rows = [v for v in site_results.values() if not np.isnan(v["auc"])]
     if not rows:
         print("  No site AUC data to plot.")
         return
-    df_plot = pd.DataFrame(rows).sort_values("auc")
+    df_plot = pd.DataFrame(rows).sort_values("auc").reset_index(drop=True)
 
-    palette = sns.color_palette("cubehelix", len(df_plot))
+    palette = sns.color_palette("viridis", len(df_plot))
     norm_vals = (df_plot["auc"].values - df_plot["auc"].min()) / \
                 max(df_plot["auc"].max() - df_plot["auc"].min(), 1e-6)
     colors = [palette[int(round(v * (len(palette) - 1)))] for v in norm_vals]
 
-    xerr_lo = (df_plot["auc"] - df_plot["auc_lo"]).fillna(0).values
-    xerr_hi = (df_plot["auc_hi"] - df_plot["auc"]).fillna(0).values
-
-    fig, ax = plt.subplots(figsize=(7, max(4, len(df_plot) * 0.55)),
+    fig, ax = plt.subplots(figsize=(7.5, max(4, len(df_plot) * 0.62)),
                             constrained_layout=True)
     y_pos = np.arange(len(df_plot))
 
-    ax.barh(y_pos, df_plot["auc"], color=colors, alpha=0.85,
-            edgecolor="white", height=0.6,
-            xerr=np.vstack([xerr_lo, xerr_hi]),
-            error_kw=dict(elinewidth=1.5, capsize=4, ecolor="black"))
+    # Alternating row backgrounds
+    for i in range(len(df_plot)):
+        if i % 2 == 0:
+            ax.axhspan(i - 0.46, i + 0.46, color="#F6F6F6", zorder=0)
 
-    ax.axvline(0.5, color="#7f8c8d", linestyle="--", lw=1.2, label="Chance (0.5)")
+    for i, row in df_plot.iterrows():
+        c = colors[i]
+        auc_v  = row["auc"]
+        auc_lo = row.get("auc_lo", auc_v)
+        auc_hi = row.get("auc_hi", auc_v)
 
-    for i, row in df_plot.reset_index(drop=True).iterrows():
-        label = f"(ctrl={int(row['n_controls'])}/tin={int(row['n_tinnitus'])})"
-        ax.text(row["auc"] + 0.01, i, label, va="center", fontsize=7, style="italic")
+        # Stem from chance to AUC
+        ax.plot([0.5, auc_v], [i, i], color=c, lw=2.2, alpha=0.85,
+                solid_capstyle="round", zorder=2)
 
+        # Bootstrap CI whiskers
+        ax.plot([auc_lo, auc_hi], [i, i], color="#555555", lw=1.1, alpha=0.5, zorder=1)
+        ax.scatter([auc_lo, auc_hi], [i, i], color="#555555", s=16, alpha=0.6, zorder=3)
+
+        # Head dot
+        ax.scatter([auc_v], [i], color=c, s=75, zorder=5,
+                   edgecolors="white", linewidths=1.0)
+
+        # AUC value placed after the CI upper bound
+        ax.text(auc_hi + 0.012, i, f"{auc_v:.3f}", va="center",
+                fontsize=8, fontweight="bold", color=c)
+
+    # Multi-line y-tick labels: site name + n counts on second line
+    ylabels = []
+    for _, row in df_plot.iterrows():
+        ylabels.append(
+            f"{row['site']}\n"
+            f"$\\mathit{{n_C={int(row['n_controls'])},\\ n_T={int(row['n_tinnitus'])}}}$"
+        )
     ax.set_yticks(y_pos)
-    ax.set_yticklabels(df_plot["site"].values, fontsize=9)
+    ax.set_yticklabels(ylabels, fontsize=8.5)
+    ax.tick_params(axis="y", pad=3)
+
+    ax.axvline(0.5, color="#AAAAAA", linestyle="--", lw=1.0, alpha=0.7, zorder=1)
+    ax.text(0.502, -0.6, "chance", fontsize=7, color="#AAAAAA", style="italic", va="top")
+
     ax.set_xlabel("ROC-AUC  (95% bootstrap CI)", fontsize=10)
-    ax.set_title("Per-site AUC — LOSO cross-validation", style="italic", fontsize=11)
-    ax.set_xlim(0.2, 1.15)
-    ax.legend(frameon=False, fontsize="small")
-    sns.despine(ax=ax)
+    ax.set_title("Per-site AUC — LOSO cross-validation",
+                 style="italic", fontsize=10, color="#444444")
+    ax.set_xlim(0.3, 1.08)
+
+    for spine in ["top", "right", "left"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["bottom"].set_color("#CCCCCC")
+    ax.tick_params(left=False, length=3)
 
     fpath = save_dir / "site_auc_bar.pdf"
     fig.savefig(fpath, bbox_inches="tight")
@@ -373,38 +402,63 @@ def run_cross_site_transfer(X, y, sites):
 # ── Plot B(d): Cross-site transfer heatmap ────────────────────────────────────
 
 def plot_cross_site_transfer(df_transfer, save_dir=FIGURES_DIR):
-    """Square heatmap of cross-site AUC. Diagonal = NaN (grey)."""
-    fig, ax = plt.subplots(
-        figsize=(max(6, len(df_transfer) * 1.1), max(5, len(df_transfer) * 1.0)),
-        constrained_layout=True,
-    )
+    """
+    Full asymmetric heatmap of cross-site AUC — diagonal empty, both triangles shown.
+    Row = train site, column = test site.
+    """
+    from matplotlib.colors import TwoSlopeNorm
 
-    # Build mask for diagonal (NaN) → display grey
-    mask_diag = np.eye(len(df_transfer), dtype=bool)
+    n         = len(df_transfer)
+    sites     = list(df_transfer.index)
+    data_arr  = df_transfer.values.copy().astype(float)
 
-    # Fill diagonal with grey background
-    cmap = sns.color_palette("RdYlGn", as_cmap=True)
-    cmap.set_bad(color="#aaaaaa")
+    # Only mask the diagonal
+    np.fill_diagonal(data_arr, np.nan)
 
-    # Annotate non-NaN cells with AUC value, NaN with ""
-    annot_arr = df_transfer.copy().applymap(lambda v: f"{v:.2f}" if not np.isnan(v) else "")
+    # Diverging cmap: red=below chance, white=0.5, blue=above
+    cmap = plt.cm.RdBu.copy()
+    cmap.set_bad("white")
+    norm = TwoSlopeNorm(vmin=0.40, vcenter=0.55, vmax=0.70)
 
-    sns.heatmap(df_transfer, annot=annot_arr, fmt="", cmap=cmap,
-                vmin=0.4, vmax=1.0, ax=ax,
-                mask=None, linewidths=0.5, linecolor="#cccccc",
-                cbar_kws={"label": "ROC-AUC", "shrink": 0.8},
-                annot_kws={"fontsize": 9})
+    fig, ax = plt.subplots(figsize=(max(6, n * 1.1), max(5.5, n * 1.0)),
+                            constrained_layout=True)
+    ax.set_facecolor("white")
 
-    # Overlay diagonal in grey manually
-    n = len(df_transfer)
-    for k in range(n):
-        ax.add_patch(plt.Rectangle((k, k), 1, 1, fill=True, color="#aaaaaa", lw=0))
+    im = ax.imshow(data_arr, cmap=cmap, norm=norm, aspect="equal")
+
+    # Thick black cell borders for all off-diagonal cells
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            rect = plt.Rectangle((j - 0.5, i - 0.5), 1, 1,
+                                  fill=False, edgecolor="black",
+                                  linewidth=2.0, zorder=4)
+            ax.add_patch(rect)
+
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(sites, fontsize=9, rotation=35, ha="right")
+    ax.set_yticklabels(sites, fontsize=9)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
 
     ax.set_xlabel("Test site", fontsize=10)
     ax.set_ylabel("Train site", fontsize=10)
-    ax.set_title("Cross-site transfer matrix  (train→test AUC, RF)",
-                 style="italic", fontsize=11)
-    ax.tick_params(axis="both", labelsize=9)
+    ax.set_title("Cross-site transfer matrix  (single-site train → test, RF)",
+                 style="italic", fontsize=10, color="#444444")
+
+    cbar = fig.colorbar(im, ax=ax, shrink=0.65, pad=0.02, aspect=22)
+    cbar.set_label("ROC-AUC", fontsize=9)
+    cbar.ax.tick_params(labelsize=8)
+    cbar.ax.axhline(0.5, color="#555555", lw=0.8, ls="--")
+    cbar.ax.text(1.6, 0.5, "chance", transform=cbar.ax.transAxes,
+                 fontsize=7, va="center", color="#555555", style="italic")
+
+    ax.text(0.0, -0.10,
+            "Near-chance values contrast with LOSO AUC = 0.819",
+            transform=ax.transAxes, fontsize=7.5, color="#888888", style="italic")
 
     fpath = save_dir / "cross_site_transfer.pdf"
     fig.savefig(fpath, bbox_inches="tight")
