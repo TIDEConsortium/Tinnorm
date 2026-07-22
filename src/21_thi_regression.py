@@ -273,32 +273,80 @@ def plot_scatter(results, df_full, save_dir=FIGURES_DIR):
 
 
 def plot_cv_performance(all_fold_df, save_dir=FIGURES_DIR):
-    """Bar chart of per-fold R² and Spearman r, grouped by model."""
+    """Strip + box per model, one panel per metric."""
     if all_fold_df.empty:
         return
 
-    metrics = ["r2", "spearman_r"]
-    fig, axes = plt.subplots(1, len(metrics), figsize=(5 * len(metrics), 4.5),
-                              constrained_layout=True)
+    metrics    = [m for m in ["r2", "spearman_r"] if m in all_fold_df.columns]
+    met_labels = {"r2": "R²", "spearman_r": "Spearman  r"}
+    models     = sorted(all_fold_df["model"].unique())
+    palette    = {"Ridge": CTRL_COLOR, "LGBM": TIN_COLOR}
+    x_pos      = {m: i for i, m in enumerate(models)}
+
+    fig, axes = plt.subplots(1, len(metrics), figsize=(3.6 * len(metrics), 3.8),
+                             gridspec_kw={"wspace": 0.38})
     if len(metrics) == 1:
         axes = [axes]
-
-    palette = {"Ridge": CTRL_COLOR, "LGBM": TIN_COLOR}
+    fig.patch.set_facecolor("white")
 
     for ax, met in zip(axes, metrics):
-        sns.barplot(data=all_fold_df, x="fold", y=met, hue="model",
-                    palette=palette, ax=ax, errorbar="sd", capsize=0.1,
-                    edgecolor="white")
-        ax.axhline(0, color=CHANCE_COLOR, linestyle="--", lw=1)
-        ax.set_title(met.replace("_", " ").title(), style="italic", fontsize=10)
-        ax.set_xlabel("Fold", fontsize=9)
-        ax.set_ylabel(met, fontsize=9)
-        ax.legend(frameon=False, fontsize="small")
-        sns.despine(ax=ax)
+        ax.axhline(0, color="#aaaaaa", lw=1.0, linestyle="--", zorder=1)
 
-    fig.suptitle("CV performance per fold", style="italic", fontsize=11)
+        for model in models:
+            sub   = all_fold_df[all_fold_df["model"] == model][met].dropna().values
+            xi    = x_pos[model]
+            color = palette[model]
+
+            q1, med, q3 = np.percentile(sub, [25, 50, 75])
+            iqr = q3 - q1
+            wlo = max(sub.min(), q1 - 1.5 * iqr)
+            whi = min(sub.max(), q3 + 1.5 * iqr)
+
+            box = plt.Polygon(
+                [[xi - 0.22, q1], [xi + 0.22, q1],
+                 [xi + 0.22, q3], [xi - 0.22, q3]],
+                closed=True, facecolor=color, alpha=0.18,
+                edgecolor=color, linewidth=1.3, zorder=3,
+            )
+            ax.add_patch(box)
+            ax.plot([xi - 0.22, xi + 0.22], [med, med],
+                    color=color, lw=2.4, solid_capstyle="round", zorder=5)
+            for w in [wlo, whi]:
+                ax.plot([xi - 0.10, xi + 0.10], [w, w],
+                        color=color, lw=1.2, zorder=4)
+            ax.plot([xi, xi], [wlo, q1], color=color, lw=0.9, zorder=3)
+            ax.plot([xi, xi], [q3, whi], color=color, lw=0.9, zorder=3)
+
+            rng = np.random.default_rng(42)
+            jit = rng.uniform(-0.12, 0.12, len(sub))
+            ax.scatter(xi + jit, sub, color=color, s=28, alpha=0.85,
+                       edgecolors="white", linewidths=0.4, zorder=6)
+
+            ax.scatter(xi, sub.mean(), marker="D", s=40, color="white",
+                       edgecolors=color, linewidths=1.5, zorder=7)
+
+            ax.text(xi, whi + 0.02,
+                    f"{sub.mean():.2f}±{sub.std():.2f}",
+                    ha="center", va="bottom", fontsize=7.5, color=color)
+
+        ax.set_xticks(list(x_pos.values()))
+        ax.set_xticklabels(list(x_pos.keys()), fontsize=11)
+        ax.set_xlim(-0.55, len(models) - 0.45)
+        ax.set_ylabel(met_labels.get(met, met), fontsize=11)
+        ax.set_title(met_labels.get(met, met), fontsize=11, pad=8, fontweight="bold")
+
+        ax.spines["right"].set_visible(False)
+        ax.spines["top"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.8)
+        ax.spines["bottom"].set_linewidth(0.8)
+        ax.spines["left"].set_color("#888888")
+        ax.spines["bottom"].set_color("#888888")
+        ax.yaxis.grid(True, color="#F0F0F0", linewidth=0.9, zorder=0)
+        ax.set_axisbelow(True)
+        ax.tick_params(which="both", length=3, labelsize=9, color="#888888")
+
     fpath = save_dir / "thi_regression_cv_performance.pdf"
-    fig.savefig(fpath, bbox_inches="tight")
+    fig.savefig(fpath, bbox_inches="tight", dpi=150)
     plt.close(fig)
     print(f"  Saved → {fpath}")
 
