@@ -209,6 +209,11 @@ def plot_roc_pr(results: dict):
         ax.set_title(ttl, style="italic", fontsize=10)
         ax.legend(frameon=False, fontsize="small")
         ax.spines[["right", "top"]].set_visible(False)
+        ax.spines["left"].set_color("#888888")
+        ax.spines["bottom"].set_color("#888888")
+        ax.grid(True, color="#EEEEEE", linewidth=0.8, zorder=0)
+        ax.set_axisbelow(True)
+        ax.tick_params(which="both", length=3, color="#888888")
 
     fpath = FIGURES_DIR / "preproc_roc_pr.pdf"
     fig.savefig(fpath, dpi=150, bbox_inches="tight")
