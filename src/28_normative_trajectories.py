@@ -41,8 +41,8 @@ RESULTS_DIR = TINNORM_DIR / "results"
 FIGURES_DIR = RESULTS_DIR / "figures" / "28_normative_trajectories"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
-CTRL_COLOR   = "#4A90D9"
-TIN_COLOR    = "#C99700"
+CTRL_COLOR   = "#1f77b4"
+TIN_COLOR    = "#d62728"
 BAND_COLORS  = {
     "p95_05": "#DDDDDD",  # outermost shaded region
     "p75_25": "#BBBBBB",  # inner shaded region
@@ -135,6 +135,24 @@ def smooth_band(ages: np.ndarray, vals: np.ndarray, frac: float = LOWESS_FRAC
 
 # ── Plotting ──────────────────────────────────────────────────────────────────
 
+def _smart_ylim(harm_df: pd.DataFrame, feat_col: str,
+                centile_df: pd.DataFrame = None) -> tuple:
+    """Return y-limits clipped to 2nd–98th percentile of feature values."""
+    vals = harm_df[feat_col].dropna().values
+    if len(vals) < 5:
+        return None, None
+    lo, hi = np.nanpercentile(vals, [2, 98])
+    if centile_df is not None:
+        for p in ["p05", "p95"]:
+            if p in centile_df.columns:
+                pv = centile_df[p].dropna().values
+                if len(pv):
+                    lo = min(lo, np.nanpercentile(pv, 5))
+                    hi = max(hi, np.nanpercentile(pv, 95))
+    margin = (hi - lo) * 0.10
+    return lo - margin, hi + margin
+
+
 def plot_trajectory(ax, feat_col: str, display_label: str,
                     centile_df: pd.DataFrame, harm_df: pd.DataFrame,
                     master: pd.DataFrame):
@@ -147,54 +165,64 @@ def plot_trajectory(ax, feat_col: str, display_label: str,
 
     ages  = centile_df["age"].values
     pcols = ["p05", "p25", "p50", "p75", "p95"]
-
-    # Check which centile columns exist
     available = [c for c in pcols if c in centile_df.columns]
 
-    if len(available) >= 2:
-        # Outer band: p05–p95
-        if "p05" in available and "p95" in available:
-            a95, s95 = smooth_band(ages, centile_df["p95"].values)
-            a05, s05 = smooth_band(ages, centile_df["p05"].values)
-            x_lo = np.intersect1d(a95, a05)
-            if len(x_lo) == 0:
-                x_lo = a95
-                v05 = np.interp(x_lo, a05, s05)
-                v95 = np.interp(x_lo, a95, s95)
-            else:
-                v05 = np.interp(x_lo, a05, s05)
-                v95 = np.interp(x_lo, a95, s95)
-            ax.fill_between(x_lo, v05, v95, color="#DDDDDD", alpha=0.9,
-                            label="5th–95th %ile")
+    # Centile lines (dashed intervals, no fill)
+    for pct, lw, ls, alpha, color in [
+        ("p05", 1.4, (0, (5, 3)), 0.70, "#AAAAAA"),   # outer dashed
+        ("p95", 1.4, (0, (5, 3)), 0.70, "#AAAAAA"),
+        ("p25", 1.8, (0, (3, 2)), 0.90, "#555555"),   # inner dashed
+        ("p75", 1.8, (0, (3, 2)), 0.90, "#555555"),
+    ]:
+        if pct in available:
+            a_s, s_s = smooth_band(ages, centile_df[pct].values)
+            ax.plot(a_s, s_s, color=color, linewidth=lw,
+                    linestyle=ls, alpha=alpha, zorder=2)
 
-        # Inner band: p25–p75
-        if "p25" in available and "p75" in available:
-            a75, s75 = smooth_band(ages, centile_df["p75"].values)
-            a25, s25 = smooth_band(ages, centile_df["p25"].values)
-            x_in  = a75
-            v25_i = np.interp(x_in, a25, s25)
-            v75_i = np.interp(x_in, a75, s75)
-            ax.fill_between(x_in, v25_i, v75_i, color="#AAAAAA", alpha=0.75,
-                            label="25th–75th %ile")
+    if "p50" in available:
+        a50, s50 = smooth_band(ages, centile_df["p50"].values)
+        ax.plot(a50, s50, color="#2C2C2C", linewidth=2.0, zorder=3,
+                solid_capstyle="round")
 
-        # Median
-        if "p50" in available:
-            a50, s50 = smooth_band(ages, centile_df["p50"].values)
-            ax.plot(a50, s50, color="#333333", linewidth=2, label="Normative median")
-
-    # Raw feature values
+    # Raw subject dots
     if "age" in harm_df.columns and "group" in harm_df.columns:
-        for grp_val, grp_label, color in [(0, "Controls", CTRL_COLOR),
-                                           (1, "Tinnitus", TIN_COLOR)]:
-            df_g = harm_df[harm_df["group"] == grp_val]
+        for grp_val, color, s, alpha, zorder in [
+            (0, CTRL_COLOR, 18, 0.55, 5),
+            (1, TIN_COLOR,  24, 0.82, 6),
+        ]:
+            df_g = harm_df[harm_df["group"] == grp_val].dropna(
+                subset=["age", feat_col])
             ax.scatter(df_g["age"], df_g[feat_col],
-                       color=color, alpha=0.45, s=18, label=grp_label,
-                       zorder=5, edgecolors="none")
+                       color=color, alpha=alpha, s=s,
+                       zorder=zorder, edgecolors="white", linewidths=0.25)
 
-    ax.set_xlabel("Age (years)", fontsize=9)
-    ax.set_ylabel("Feature value", fontsize=9)
-    ax.set_title(display_label, fontsize=10, fontweight="bold")
-    ax.legend(fontsize=7, loc="upper right", framealpha=0.85)
+    # Smart y-limits
+    ylo, yhi = _smart_ylim(harm_df, feat_col, centile_df)
+    if ylo is not None:
+        ax.set_ylim(ylo, yhi)
+
+    # Age x-limits
+    all_ages = harm_df["age"].dropna().values
+    if len(all_ages):
+        ax.set_xlim(all_ages.min() - 1, all_ages.max() + 1)
+
+    # Style
+    ax.spines["right"].set_visible(False)
+    ax.spines["top"].set_visible(False)
+    ax.spines["left"].set_linewidth(0.9)
+    ax.spines["bottom"].set_linewidth(0.9)
+    ax.spines["left"].set_color("#888888")
+    ax.spines["bottom"].set_color("#888888")
+    ax.yaxis.grid(True, color="#F0F0F0", linewidth=0.9, zorder=0)
+    ax.set_axisbelow(True)
+    ax.tick_params(which="both", length=3, labelsize=8.5, color="#888888")
+
+    ax.set_xlabel("Age (years)", fontsize=9, color="#444444")
+    ax.set_ylabel("Feature value", fontsize=9, color="#444444")
+    ax.set_title(display_label, fontsize=9.5, fontweight="bold", pad=6,
+                 color="#222222")
+
+    pass
 
 
 def main():
@@ -204,7 +232,6 @@ def main():
         if "subject_id" not in master.columns and "Subject" in master.columns:
             master.rename(columns={"Subject": "subject_id"}, inplace=True)
 
-    # Pre-load data per unique modality
     centile_cache = {}
     harm_cache    = {}
 
@@ -216,28 +243,26 @@ def main():
             print(f"  Loading harmonized for {harm_prefix}…")
             harm_cache[harm_prefix] = load_harmonized(harm_prefix)
 
-    # ── 6-panel combined figure ───────────────────────────────────────────────
-    fig, axes = plt.subplots(2, 3, figsize=(16, 10), constrained_layout=True)
+    # ── 6-panel FacetGrid-style combined figure ───────────────────────────────
+    fig, axes = plt.subplots(2, 3, figsize=(14, 8.5),
+                             gridspec_kw={"hspace": 0.42, "wspace": 0.30})
+    fig.patch.set_facecolor("white")
     axes_flat = axes.flatten()
 
-    for ax, (mod_dir, harm_prefix, feat_col, display_label) in \
-            zip(axes_flat, TOP_FEATURES):
+    for idx, (ax, (mod_dir, harm_prefix, feat_col, display_label)) in \
+            enumerate(zip(axes_flat, TOP_FEATURES)):
 
         df_centiles = centile_cache[mod_dir]
-        harm_df     = harm_cache[harm_prefix]
+        harm_df     = harm_cache[harm_prefix].copy()
 
         band_df = get_centile_bands(df_centiles, master, feat_col)
-        # Merge age into harmonized df
         if master is not None and "age" not in harm_df.columns:
-            harm_df = harm_df.merge(master[["subject_id", "age"]], on="subject_id",
-                                    how="left")
+            harm_df = harm_df.merge(
+                master[["subject_id", "age"]], on="subject_id", how="left")
 
-        plot_trajectory(ax, feat_col, display_label, band_df, harm_df, master)
-
-    fig.suptitle("Normative aging trajectories — top SHAP features\n"
-                 "(shaded bands: 5th–95th / 25th–75th percentiles; "
-                 "median line = normative trajectory)",
-                 fontsize=12, fontweight="bold")
+        # Legend only in first panel
+        plot_trajectory(ax, feat_col, display_label, band_df, harm_df, master,
+                        )
 
     out_combined = FIGURES_DIR / "trajectories_top6.pdf"
     fig.savefig(out_combined, bbox_inches="tight", dpi=150)
@@ -246,16 +271,18 @@ def main():
 
     # ── Individual per-feature figures ────────────────────────────────────────
     for mod_dir, harm_prefix, feat_col, display_label in TOP_FEATURES:
-        fig_s, ax_s = plt.subplots(figsize=(7, 5), constrained_layout=True)
+        fig_s, ax_s = plt.subplots(figsize=(6.5, 4.8))
+        fig_s.patch.set_facecolor("white")
         df_centiles = centile_cache[mod_dir]
         harm_df     = harm_cache[harm_prefix].copy()
 
         band_df = get_centile_bands(df_centiles, master, feat_col)
         if master is not None and "age" not in harm_df.columns:
-            harm_df = harm_df.merge(master[["subject_id", "age"]], on="subject_id",
-                                    how="left")
+            harm_df = harm_df.merge(
+                master[["subject_id", "age"]], on="subject_id", how="left")
 
-        plot_trajectory(ax_s, feat_col, display_label, band_df, harm_df, master)
+        plot_trajectory(ax_s, feat_col, display_label, band_df, harm_df, master,
+                        )
 
         safe_name = feat_col.replace("/", "_").replace(" ", "_")
         out_s = FIGURES_DIR / f"trajectory_{safe_name}.pdf"
