@@ -507,7 +507,10 @@ def plot_tfi_correlation(y_prob, tfi_scores, y, save_dir: Path = FIGURES_DIR):
 
 def plot_shap_tfi_correlation(shap_vals, X, tfi_scores, y, top_k=5,
                                save_dir: Path = FIGURES_DIR):
-    """Scatter of top-k feature SHAP values vs TFI for tinnitus subjects."""
+    """Scatter of top-k feature SHAP values vs TFI, with CI band and styled layout."""
+    from scipy.stats import t as t_dist
+    import matplotlib.ticker as ticker
+
     if tfi_scores is None:
         print("  No TFI data — skipping SHAP-TFI correlation.")
         return
@@ -522,24 +525,67 @@ def plot_shap_tfi_correlation(shap_vals, X, tfi_scores, y, top_k=5,
     mean_abs = np.abs(shap_tin).mean(axis=0)
     top_idxs = np.argsort(mean_abs)[::-1][:top_k]
 
-    fig, axs = plt.subplots(1, top_k, figsize=(4 * top_k, 3.5), constrained_layout=True)
+    DOT_COLOR  = "#9B59B6"
+    LINE_COLOR = "#333333"
+
+    fig, axs = plt.subplots(1, top_k, figsize=(3.6 * top_k, 3.6),
+                            gridspec_kw={"wspace": 0.38})
+    fig.patch.set_facecolor("white")
     if top_k == 1:
         axs = [axs]
-    for ax, f_idx in zip(axs, top_idxs):
+
+    for ax_idx, (ax, f_idx) in enumerate(zip(axs, top_idxs)):
         col = X.columns[f_idx]
         sv  = shap_tin[valid, f_idx]
         tfi = tfi_tin[valid]
-        r, p_val = spearmanr(tfi, sv)
-        ax.scatter(tfi, sv, alpha=0.6, s=20, color="#9B59B6")
-        m, b = np.polyfit(tfi, sv, 1)
-        x_ = np.linspace(tfi.min(), tfi.max(), 100)
-        ax.plot(x_, m * x_ + b, color="black", lw=1.2, linestyle="--")
-        ax.set_xlabel("TFI", fontsize=9)
-        ax.set_ylabel("SHAP value", fontsize=9)
-        ax.set_title(f"{col}\nr={r:.2f}, p={p_val:.3f}", style="italic", fontsize=8)
-        ax.spines[["right", "top"]].set_visible(False)
+        n   = len(tfi)
+
+        # Regression + 95 % CI band
+        m, b  = np.polyfit(tfi, sv, 1)
+        x_    = np.linspace(tfi.min(), tfi.max(), 200)
+        y_hat = m * x_ + b
+
+        x_mean = tfi.mean()
+        ss_x   = np.sum((tfi - x_mean) ** 2)
+        se_fit = np.sqrt(np.sum((sv - (m * tfi + b)) ** 2) / (n - 2)) * \
+                 np.sqrt(1 / n + (x_ - x_mean) ** 2 / ss_x)
+        t_crit = t_dist.ppf(0.975, df=n - 2)
+        ci_lo  = y_hat - t_crit * se_fit
+        ci_hi  = y_hat + t_crit * se_fit
+
+        ax.fill_between(x_, ci_lo, ci_hi, color="#888888", alpha=0.12, zorder=1)
+        ax.plot(x_, y_hat, color=LINE_COLOR, lw=1.8, zorder=3)
+
+        # Color dots by TFI severity
+        bins   = [(-np.inf, 25), (25, 50), (50, np.inf)]
+        colors = ["#82B4E8", "#F4A460", "#D62728"]
+        for (lo_b, hi_b), dc in zip(bins, colors):
+            mask_b = (tfi >= lo_b) & (tfi < hi_b)
+            if mask_b.sum():
+                ax.scatter(tfi[mask_b], sv[mask_b], color=dc, s=22, alpha=0.75,
+                           edgecolors="white", linewidths=0.4, zorder=4)
+
+        title_str = col.replace("_", " ")
+        ax.set_title(title_str, fontsize=9, fontweight="bold",
+                     pad=6, color="#222222")
+
+        ax.set_ylabel("SHAP value" if ax_idx == 0 else "",
+                      fontsize=10, color="#444444")
+        ax.set_xlabel("TFI score", fontsize=10, color="#444444")
+
+        ax.spines["right"].set_visible(False)
+        ax.spines["top"].set_visible(False)
+        ax.spines["left"].set_linewidth(0.8)
+        ax.spines["bottom"].set_linewidth(0.8)
+        ax.spines["left"].set_color("#888888")
+        ax.spines["bottom"].set_color("#888888")
+        ax.yaxis.grid(True, color="#F0F0F0", linewidth=0.9, zorder=0)
+        ax.set_axisbelow(True)
+        ax.tick_params(which="both", length=3, labelsize=8.5, color="#888888")
+        ax.xaxis.set_minor_locator(ticker.AutoMinorLocator(2))
+
     fpath = save_dir / "shap_tfi_correlation.pdf"
-    fig.savefig(fpath, bbox_inches="tight")
+    fig.savefig(fpath, bbox_inches="tight", dpi=150)
     plt.close(fig)
     print(f"  Saved → {fpath}")
 
