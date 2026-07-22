@@ -43,8 +43,8 @@ FIGURES_DIR = RESULTS_DIR / "figures" / "29_modality_scatter"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
 THRESHOLD   = 1.96
-CTRL_COLOR  = "#4A90D9"
-TIN_COLOR   = "#C99700"
+CTRL_COLOR  = "#1f77b4"
+TIN_COLOR   = "#d62728"
 
 # Top SHAP features by (roi, band): we visualise the 3-D deviation space
 TOP_FEATURES = [
@@ -95,58 +95,95 @@ def load_z(modality: str) -> pd.DataFrame:
 # ── Plotting ──────────────────────────────────────────────────────────────────
 
 def scatter_3modal(ax, x_vals, y_vals, z_vals, groups, title,
-                   xlabel, ylabel, size_label):
-    """
-    Scatter of x vs y, size ∝ |z|, coloured by group.
-    Normative ±1.96 grid lines drawn.
-    """
+                   xlabel, ylabel, size_label, show_legend: bool = False):
+    """Scatter of x vs y, size ∝ |z|, coloured by group."""
     ctrl_mask = groups == "Controls"
     tin_mask  = groups == "Tinnitus"
 
-    # Scale point sizes: min 15, max 120, proportional to |z|
-    abs_z  = np.abs(z_vals)
-    max_z  = np.nanpercentile(abs_z, 97) or 1.0
-    sizes  = 15 + 105 * np.clip(abs_z / max_z, 0, 1)
+    lim = 5.2
 
-    for mask, color, label in [
-        (ctrl_mask, CTRL_COLOR, "Controls"),
-        (tin_mask,  TIN_COLOR,  "Tinnitus"),
+    # Quadrant shading: faint coloured zones
+    ax.fill_between([THRESHOLD, lim], THRESHOLD, lim,
+                    color="#E74C3C", alpha=0.07, zorder=0)   # top-right: both hyper
+    ax.fill_between([-lim, -THRESHOLD], -lim, -THRESHOLD,
+                    color="#3498DB", alpha=0.07, zorder=0)   # bottom-left: both hypo
+    ax.fill_between([THRESHOLD, lim], -lim, -THRESHOLD,
+                    color="#95A5A6", alpha=0.04, zorder=0)   # top-left / bottom-right
+    ax.fill_between([-lim, -THRESHOLD], THRESHOLD, lim,
+                    color="#95A5A6", alpha=0.04, zorder=0)
+
+    # Threshold lines
+    for v in [-THRESHOLD, THRESHOLD]:
+        ax.axvline(v, color="#999999", linestyle="--", linewidth=0.8, alpha=0.7, zorder=1)
+        ax.axhline(v, color="#999999", linestyle="--", linewidth=0.8, alpha=0.7, zorder=1)
+    ax.axhline(0, color="#cccccc", linewidth=0.6, zorder=1)
+    ax.axvline(0, color="#cccccc", linewidth=0.6, zorder=1)
+
+    # Point sizes: 10–90, proportional to |z_third_modality|
+    abs_z = np.abs(z_vals)
+    max_z = np.nanpercentile(abs_z, 95) or 1.0
+    sizes = 10 + 80 * np.clip(abs_z / max_z, 0, 1)
+
+    # Draw controls first (behind), then tinnitus
+    for mask, color, label, alpha, ew in [
+        (ctrl_mask, CTRL_COLOR, "Controls", 0.52, 0.0),
+        (tin_mask,  TIN_COLOR,  "Tinnitus", 0.82, 0.30),
     ]:
         ax.scatter(x_vals[mask], y_vals[mask],
-                   s=sizes[mask], color=color, alpha=0.45,
-                   label=label, edgecolors="none", zorder=4)
+                   s=sizes[mask], color=color, alpha=alpha, label=label,
+                   edgecolors="white" if ew > 0 else "none",
+                   linewidths=ew, zorder=4 if mask is ctrl_mask else 5)
 
-    # Normative boundary lines
-    lim_l, lim_h = -6, 6
-    for v in [-THRESHOLD, THRESHOLD]:
-        ax.axvline(v, color="gray", linestyle="--", linewidth=0.8, alpha=0.6)
-        ax.axhline(v, color="gray", linestyle="--", linewidth=0.8, alpha=0.6)
+    ax.set_xlim(-lim, lim)
+    ax.set_ylim(-lim, lim)
+    ax.set_xlabel(xlabel, fontsize=9.5, color="#444444")
+    ax.set_ylabel(ylabel, fontsize=9.5, color="#444444")
 
-    ax.axhline(0, color="black", linewidth=0.5, alpha=0.4)
-    ax.axvline(0, color="black", linewidth=0.5, alpha=0.4)
+    ax.set_title(title, fontsize=10, fontweight="bold", pad=7, color="#222222")
+    ax.text(0.5, 1.01, f"size ∝ |{size_label}|",
+            transform=ax.transAxes, fontsize=7.5, ha="center",
+            color="#888888", style="italic")
 
-    # Shade "both extreme" quadrant
-    for xm, ym in [
-        ([THRESHOLD, lim_h], [THRESHOLD, lim_h]),   # top-right
-        ([lim_l, -THRESHOLD], [lim_l, -THRESHOLD]),  # bottom-left
-    ]:
-        ax.fill_between(xm, ym[0], ym[1], alpha=0.05, color="red")
+    ax.spines["right"].set_visible(False)
+    ax.spines["top"].set_visible(False)
+    ax.spines["left"].set_linewidth(0.8)
+    ax.spines["bottom"].set_linewidth(0.8)
+    ax.spines["left"].set_color("#888888")
+    ax.spines["bottom"].set_color("#888888")
+    ax.tick_params(which="both", length=3, labelsize=8.5, color="#888888")
+    ax.set_aspect("equal", adjustable="box")
 
-    ax.set_xlim(lim_l, lim_h)
-    ax.set_ylim(lim_l, lim_h)
-    ax.set_xlabel(xlabel, fontsize=10)
-    ax.set_ylabel(ylabel, fontsize=10)
-    ax.set_title(f"{title}\n(size ∝ |{size_label}|)", fontsize=9, fontweight="bold")
-    ax.legend(fontsize=8, markerscale=1.2, loc="upper left", framealpha=0.85)
-
-    # Annotate counts in hyperdeviation quadrant (both axes > 1.96)
+    # Hyperdeviation quadrant annotation (top-right corner)
     both_tin  = (x_vals[tin_mask]  > THRESHOLD) & (y_vals[tin_mask]  > THRESHOLD)
     both_ctrl = (x_vals[ctrl_mask] > THRESHOLD) & (y_vals[ctrl_mask] > THRESHOLD)
-    ax.text(lim_h - 0.15, lim_h - 0.3,
-            f"Tin: {both_tin.sum()}/{tin_mask.sum()} ({100*both_tin.mean():.0f}%)\n"
-            f"Ctrl: {both_ctrl.sum()}/{ctrl_mask.sum()} ({100*both_ctrl.mean():.0f}%)",
-            ha="right", va="top", fontsize=7.5, color="darkred",
-            bbox=dict(facecolor="white", alpha=0.8, edgecolor="none", pad=2))
+    ax.text(lim - 0.15, lim - 0.2,
+            f"Tin  {both_tin.sum()}/{tin_mask.sum()}  ({100*both_tin.mean():.0f}%)\n"
+            f"Ctrl {both_ctrl.sum()}/{ctrl_mask.sum()}  ({100*both_ctrl.mean():.0f}%)",
+            ha="right", va="top", fontsize=7.2, color="#C0392B",
+            bbox=dict(facecolor="white", alpha=0.88,
+                      edgecolor="#E74C3C", linewidth=0.6,
+                      boxstyle="round,pad=0.3"))
+
+    # MWU stats bottom-left
+    from scipy.stats import mannwhitneyu
+    stats_lines = []
+    for vals_c, vals_t, name in [
+        (x_vals[ctrl_mask], x_vals[tin_mask], xlabel.split(" ")[-1]),
+        (y_vals[ctrl_mask], y_vals[tin_mask], ylabel.split(" ")[-1]),
+    ]:
+        if len(vals_c) > 1 and len(vals_t) > 1:
+            _, p = mannwhitneyu(vals_c, vals_t, alternative="two-sided")
+            sig = "***" if p < 0.001 else ("**" if p < 0.01 else
+                                            ("*" if p < 0.05 else "ns"))
+            stats_lines.append(f"{name}: {sig}")
+    if stats_lines:
+        ax.text(0.03, 0.03, "\n".join(stats_lines),
+                transform=ax.transAxes, fontsize=7.2, va="bottom", ha="left",
+                color="#555555",
+                bbox=dict(facecolor="white", alpha=0.85,
+                          edgecolor="#cccccc", linewidth=0.5,
+                          boxstyle="round,pad=0.3"))
+
 
 
 def plot_feature_scatter(roi: str, hemi: str, band: str, display_label: str,
@@ -183,11 +220,14 @@ def plot_feature_scatter(roi: str, hemi: str, band: str, display_label: str,
     z_reg   = df["Z_regional"].values.astype(float)
     z_glo   = df["Z_global"].values.astype(float)
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 5), constrained_layout=True)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5.2),
+                             gridspec_kw={"wspace": 0.30})
+    fig.patch.set_facecolor("white")
 
     scatter_3modal(axes[0], z_pow, z_reg, z_glo, groups,
                    f"{display_label}\nPower vs Regional PLI",
-                   "Z-score power", "Z-score regional PLI", "Z_global")
+                   "Z-score power", "Z-score regional PLI", "Z_global",
+                   show_legend=True)
     scatter_3modal(axes[1], z_pow, z_glo, z_reg, groups,
                    f"{display_label}\nPower vs Global PLI",
                    "Z-score power", "Z-score global PLI", "Z_regional")
@@ -226,10 +266,7 @@ def plot_feature_scatter(roi: str, hemi: str, band: str, display_label: str,
                                 xycoords="axes fraction", fontsize=7.5,
                                 color="darkred", ha="left")
 
-    fig.suptitle(f"Trimodal deviation space — {display_label}\n"
-                 f"(dashed lines: ±1.96 normative threshold; "
-                 f"shaded region: double-extreme deviation)",
-                 fontsize=11, fontweight="bold")
+    fig.patch.set_facecolor("white")
     fig.savefig(save_path, bbox_inches="tight", dpi=150)
     plt.close(fig)
     print(f"  Saved: {save_path.name}")
@@ -254,9 +291,12 @@ def main():
     # Show the most informative projection (power vs regional) for all 3 features
     print("\nBuilding combined top-3 grid…")
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 5), constrained_layout=True)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5.4),
+                             gridspec_kw={"wspace": 0.30})
+    fig.patch.set_facecolor("white")
 
-    for ax, (roi, hemi, band, display_label) in zip(axes, TOP_FEATURES):
+    for idx, (ax, (roi, hemi, band, display_label)) in \
+            enumerate(zip(axes, TOP_FEATURES)):
         col_pow = feat_col_name(roi, hemi, band, suffix="")
         col_reg = feat_col_name(roi, hemi, band, suffix="_pli")
         col_glo = feat_col_name(roi, hemi, band, suffix="_pli")
@@ -281,11 +321,8 @@ def main():
                        df["Z_power"].values, df["Z_regional"].values,
                        df["Z_global"].values, df["group"].values,
                        display_label,
-                       "Z-score power", "Z-score regional PLI", "Z_global")
-
-    fig.suptitle("Trimodal deviation space — top 3 SHAP features\n"
-                 "(Z_power vs Z_regional_PLI; point size ∝ |Z_global_PLI|)",
-                 fontsize=11, fontweight="bold")
+                       "Z power", "Z regional PLI", "Z global PLI",
+                       show_legend=(idx == 0))
 
     out_grid = FIGURES_DIR / "scatter_grid_top3.pdf"
     fig.savefig(out_grid, bbox_inches="tight", dpi=150)
