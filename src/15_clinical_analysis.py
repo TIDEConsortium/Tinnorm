@@ -190,6 +190,209 @@ def plot_top_correlations(df: pd.DataFrame, res: pd.DataFrame, target: str,
         print(f"  Saved → {save_path}")
 
 
+# ── S1a: Site THI distribution — boxplot + stripplot ─────────────────────────
+
+def plot_s1a_site_thi(df: pd.DataFrame, save_dir: Path = FIGURES_DIR):
+    """Supplemental S1a: per-site THI boxplot + severity-coloured strip."""
+    if "THI" not in df.columns or "SITE" not in df.columns:
+        print("  THI or SITE missing — skipping S1a.")
+        return
+
+    df_tin = df[df["group"] == 1].dropna(subset=["THI"]).copy()
+    df_tin["sev"] = df_tin["THI"].apply(_thi_sev)
+
+    sites = sorted(df_tin["SITE"].dropna().unique(),
+                   key=lambda s: df_tin[df_tin["SITE"] == s]["THI"].median())
+
+    fig, ax = plt.subplots(figsize=(11, 5.5))
+    fig.patch.set_facecolor("white")
+
+    # Severity threshold bands
+    band_ranges = [(0, 16), (16, 36), (36, 56), (56, 76), (76, 100)]
+    band_colors = ["#EBF5FB", "#EAF7EE", "#FDFBE5", "#FEF0E2", "#FDECEC"]
+    for (lo, hi), bc in zip(band_ranges, band_colors):
+        ax.axhspan(lo, hi, color=bc, alpha=0.80, zorder=0)
+
+    # Severity threshold lines
+    for cutoff, label in [(16, "Slight"), (36, "Mild"), (56, "Moderate"), (76, "Severe")]:
+        ax.axhline(cutoff, color="#aaaaaa", lw=0.9, linestyle="--", zorder=1)
+        ax.text(len(sites) - 0.3, cutoff + 1.2, label,
+                fontsize=7.5, color="#888888", va="bottom", ha="right")
+
+    for i, site in enumerate(sites):
+        sub = df_tin[df_tin["SITE"] == site]
+        vals = sub["THI"].values
+        if len(vals) < 3:
+            continue
+
+        # Box (IQR, no outliers, no whisker caps)
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        iqr = q3 - q1
+        wlo = max(vals.min(), q1 - 1.5 * iqr)
+        whi = min(vals.max(), q3 + 1.5 * iqr)
+
+        box = plt.Polygon(
+            [[i - 0.28, q1], [i + 0.28, q1], [i + 0.28, q3], [i - 0.28, q3]],
+            closed=True, facecolor=TIN_COLOR, alpha=0.22, edgecolor=TIN_COLOR,
+            linewidth=1.3, zorder=2,
+        )
+        ax.add_patch(box)
+        ax.plot([i - 0.28, i + 0.28], [med, med],
+                color=TIN_COLOR, lw=2.5, solid_capstyle="round", zorder=4)
+        for w in [wlo, whi]:
+            ax.plot([i - 0.12, i + 0.12], [w, w],
+                    color=TIN_COLOR, lw=1.3, zorder=3)
+        ax.plot([i, i], [wlo, q1], color=TIN_COLOR, lw=1.0, zorder=2)
+        ax.plot([i, i], [q3, whi], color=TIN_COLOR, lw=1.0, zorder=2)
+
+        # Stripplot coloured by severity
+        rng = np.random.default_rng(i * 17)
+        for _, row in sub.iterrows():
+            jit = rng.uniform(-0.18, 0.18)
+            color = SEV_COLORS.get(row["sev"], "#aaaaaa")
+            ax.scatter(i + jit, row["THI"], color=color, s=22, alpha=0.80,
+                       edgecolors="white", linewidths=0.4, zorder=5)
+
+        # n label
+        ax.text(i, whi + 2.5, f"n={len(vals)}",
+                ha="center", va="bottom", fontsize=8, color="#555555")
+
+    ax.set_xticks(range(len(sites)))
+    ax.set_xticklabels(sites, fontsize=11)
+    ax.set_ylabel("THI score", fontsize=12)
+    ax.set_ylim(-3, 108)
+    ax.set_xlim(-0.6, len(sites) - 0.4)
+    ax.tick_params(which="both", length=0)
+    ax.set_title("Per-site THI distribution  (tinnitus subjects, sorted by median)",
+                 fontsize=12, pad=10)
+
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    ax.yaxis.grid(False)
+
+    fpath = save_dir / "S1a_site_thi.pdf"
+    fig.savefig(fpath, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+    print(f"  Saved → {fpath}")
+
+
+# ── S1b: Combined PTA–THI and TFI–THI ────────────────────────────────────────
+
+def plot_s1b_clinical_combined(df: pd.DataFrame, save_dir: Path = FIGURES_DIR):
+    """Supplemental S1b: two-panel — PTA vs THI (left) and TFI vs THI (right).
+    Both share THI on the y-axis."""
+    from scipy.stats import spearmanr, t as t_dist
+    import matplotlib.patches as mpatches
+
+    has_pta = "PTA4_mean" in df.columns and "THI" in df.columns
+    has_tfi = "THI" in df.columns and "TFI" in df.columns
+    if not has_pta and not has_tfi:
+        print("  Neither PTA nor TFI available — skipping S1b.")
+        return
+
+    df_tin = df[df["group"] == 1].copy()
+
+    SITE_PALETTE = {
+        "Austin":     "#E74C3C", "Dublin":    "#3498DB",
+        "Ghent":      "#2ECC71", "Illinois":  "#9B59B6",
+        "Regensburg": "#F39C12", "Tuebingen": "#1ABC9C",
+        "Zuerich":    "#E67E22",
+    }
+
+    def _regline_ci(x, y, ax, color="#333333", n_pts=200, ci_alpha=0.10):
+        idx = np.argsort(x)
+        xs, ys = x[idx], y[idx]
+        n = len(xs)
+        m, b = np.polyfit(xs, ys, 1)
+        xfit = np.linspace(xs.min(), xs.max(), n_pts)
+        yfit = m * xfit + b
+        x_bar = xs.mean()
+        ss_x  = ((xs - x_bar) ** 2).sum()
+        s_res = np.sqrt(((ys - (m * xs + b)) ** 2).sum() / (n - 2))
+        t_val = t_dist.ppf(0.975, df=n - 2)
+        se    = s_res * np.sqrt(1 / n + (xfit - x_bar) ** 2 / ss_x)
+        ax.plot(xfit, yfit, color=color, lw=1.8, zorder=4)
+        ax.fill_between(xfit, yfit - t_val * se, yfit + t_val * se,
+                        color=color, alpha=ci_alpha, zorder=3)
+
+    # Shared THI y-axis range
+    thi_min, thi_max = -4, 106
+
+    # Severity bands and lines (reused in both panels on y-axis)
+    band_ranges = [(0, 16), (16, 36), (36, 56), (56, 76), (76, 100)]
+    band_colors = ["#EBF5FB", "#EAF7EE", "#FDFBE5", "#FEF0E2", "#FDECEC"]
+    sev_cutoffs = [(16, "Slight"), (36, "Mild"), (56, "Moderate"), (76, "Severe")]
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.4),
+                             gridspec_kw={"wspace": 0.10})
+    fig.patch.set_facecolor("white")
+
+    # ── Left: PTA4_mean (x) vs THI (y) ───────────────────────────────────
+    ax = axes[0]
+    if has_pta:
+        sub = df_tin[["PTA4_mean", "THI", "SITE"]].dropna()
+        sites_present = sorted(sub["SITE"].dropna().unique())
+
+        for (lo, hi), bc in zip(band_ranges, band_colors):
+            ax.axhspan(lo, hi, color=bc, alpha=0.45, zorder=0)
+        for cutoff, _ in sev_cutoffs:
+            ax.axhline(cutoff, color="#cccccc", lw=0.8, linestyle="--", zorder=1)
+
+        for site in sites_present:
+            s = sub[sub["SITE"] == site]
+            ax.scatter(s["PTA4_mean"], s["THI"],
+                       color=SITE_PALETTE.get(site, "#888888"),
+                       s=32, alpha=0.78, edgecolors="white", linewidths=0.4, zorder=5)
+        _regline_ci(sub["PTA4_mean"].values, sub["THI"].values, ax)
+
+        ax.set_xlabel("PTA$_4$ mean (dB HL)", fontsize=11)
+        ax.set_ylabel("THI score", fontsize=11)
+        ax.set_ylim(thi_min, thi_max)
+        ax.set_title("Audiometric hearing loss vs\ntinnitus distress (THI)",
+                     fontsize=11, pad=8)
+
+    # ── Right: TFI (x) vs THI (y) ────────────────────────────────────────
+    ax = axes[1]
+    if has_tfi:
+        sub = df_tin[["THI", "TFI"]].dropna().copy()
+        sub["sev"] = sub["THI"].apply(_thi_sev)
+
+        for (lo, hi), bc in zip(band_ranges, band_colors):
+            ax.axhspan(lo, hi, color=bc, alpha=0.45, zorder=0)
+        for cutoff, _ in sev_cutoffs:
+            ax.axhline(cutoff, color="#cccccc", lw=0.8, linestyle="--", zorder=1)
+
+        for sev in SEV_ORDER:
+            s = sub[sub["sev"] == sev]
+            if len(s):
+                ax.scatter(s["TFI"], s["THI"],
+                           color=SEV_COLORS[sev], s=32, alpha=0.80,
+                           edgecolors="white", linewidths=0.4, zorder=5)
+        _regline_ci(sub["TFI"].values, sub["THI"].values, ax)
+
+        ax.set_xlabel("TFI score", fontsize=11)
+        ax.set_ylabel("")
+        ax.set_ylim(thi_min, thi_max)
+        ax.set_title("TFI vs THI agreement\n(tinnitus subjects)",
+                     fontsize=11, pad=8)
+
+
+    for ax in axes:
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        ax.tick_params(which="both", length=3, labelsize=10)
+        ax.yaxis.grid(True, color="#eeeeee", linewidth=0.8, zorder=0)
+        ax.set_axisbelow(True)
+
+    # Remove duplicate y tick labels on right panel (shared scale, not shared axis)
+    axes[1].set_yticklabels([])
+
+    fpath = save_dir / "S1b_clinical_combined.pdf"
+    fig.savefig(fpath, bbox_inches="tight", dpi=150)
+    plt.close(fig)
+    print(f"  Saved → {fpath}")
+
+
 # ── Per-site clinical profiles ────────────────────────────────────────────────
 
 def plot_site_clinical_profiles(df: pd.DataFrame, save_dir: Path = FIGURES_DIR):
@@ -628,6 +831,13 @@ if __name__ == "__main__":
     # ── PTA4 vs THI correlation ────────────────────────────────────────────
     print("\n── PTA4 vs THI scatter ──")
     plot_pta_thi_scatter(df, FIGURES_DIR)
+
+    # ── Supplemental S1 ────────────────────────────────────────────────────
+    print("\n── S1a: Site THI boxplot+strip ──")
+    plot_s1a_site_thi(df, FIGURES_DIR)
+
+    print("\n── S1b: PTA–THI + THI–TFI combined ──")
+    plot_s1b_clinical_combined(df, FIGURES_DIR)
 
     print(f"\nAll outputs → {RESULTS_DIR}")
     print("Done.")
