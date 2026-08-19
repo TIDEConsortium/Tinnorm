@@ -95,8 +95,9 @@ def parse_feat(col: str, suffix: str = "") -> tuple:
     """Return (roi_base, hemi, band) from a feature column name."""
     s = col[: -len(suffix)] if suffix and col.endswith(suffix) else col
     parts = s.split("_")
-    band  = parts[-1]
-    roi_hemi = "_".join(parts[:-1])
+    band  = "_".join(parts[-2:]) if len(parts) >= 2 and parts[-2] in ("alpha", "beta") else parts[-1]
+    n_band_parts = 2 if len(parts) >= 2 and parts[-2] in ("alpha", "beta") else 1
+    roi_hemi = "_".join(parts[:-n_band_parts])
     if "-" in roi_hemi:
         roi, hemi = roi_hemi.rsplit("-", 1)
     else:
@@ -351,14 +352,6 @@ def plot_diff_heatmap_combined(prev_csv: Path = None):
                 txt_color = "white" if abs(val) > VMAX * 0.58 else "#333333"
                 ax.text(c, r, f"{val:+.1f}", ha="center", va="center",
                         fontsize=6.5, color=txt_color, fontweight="bold")
-
-        # Highlight FPN × theta with bold black border
-        fpn_r   = NET_ORDER.index("FPN")
-        theta_c = FREQ_ORDER.index("theta")
-        rect = plt.Rectangle((theta_c - 0.5, fpn_r - 0.5), 1, 1,
-                              linewidth=2.5, edgecolor="black", facecolor="none",
-                              zorder=5)
-        ax.add_patch(rect)
 
         out = FIGURES_DIR / f"overlap_diff_{mod_key}.pdf"
         fig.savefig(out, bbox_inches="tight", dpi=150)
