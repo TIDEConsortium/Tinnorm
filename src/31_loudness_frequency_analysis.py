@@ -38,6 +38,17 @@ import matplotlib.patches as mpatches
 import seaborn as sns
 from scipy.stats import gaussian_kde, mannwhitneyu, kruskal, spearmanr
 from scipy.stats import t as t_dist
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.model_selection import GroupKFold
+from sklearn.metrics import r2_score, mean_absolute_error
+
+try:
+    from lightgbm import LGBMRegressor
+    HAS_LGBM = True
+except ImportError:
+    HAS_LGBM = False
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 TINNORM_DIR  = Path("/Volumes/Extreme_SSD/payam_data/Tinnorm")
@@ -103,6 +114,10 @@ for _c in ["RE_TinFreq", "LE_TinFreq", "RE_TinLoudness", "LE_TinLoudness"]:
 # Illinois site stored frequency in kHz; all others in Hz → unify to Hz
 aud.loc[aud["_site"] == "ILL", "RE_TinFreq"] *= 1000
 aud.loc[aud["_site"] == "ILL", "LE_TinFreq"] *= 1000
+
+# DUB uses a 0–100 NRS/VAS scale for loudness (all values multiples of 5, max=100),
+# not measured dB SL → exclude from loudness analysis only (freq matching is fine)
+aud.loc[aud["_site"] == "DUB", ["RE_TinLoudness", "LE_TinLoudness"]] = np.nan
 
 # Mean of both ears (NaN where both missing; uses available ear otherwise)
 aud["TinFreq_hz"]       = aud[["RE_TinFreq",    "LE_TinFreq"]].mean(axis=1)
@@ -677,3 +692,151 @@ plt.close(fig)
 print("  saved bilateral_analysis.pdf")
 
 print("\nAll figures saved to:", FIGURES_DIR)
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Loudness regression: deviation features → TinLoudness_dBSL
+# Uses same 680-feature bands CSV as classification (source_preproc_2_pli_bands.csv)
+# Pipeline: StandardScaler → Ridge / LGBMRegressor, GroupKFold by site (n=5)
+# ══════════════════════════════════════════════════════════════════════════════
+print("\n" + "=" * 65)
+print("Loudness regression: EEG deviation features → TinLoudness_dBSL")
+print("=" * 65)
+
+TABLES_DIR   = TINNORM_DIR / "results" / "tables"
+FEAT_BANDS   = TINNORM_DIR / "diffusive_mm" / "source_preproc_2_pli_bands.csv"
+N_SPLITS_REG = 5
+
+if not HAS_LGBM:
+    print("  lightgbm not available — Ridge only")
+
+# Load bands feature CSV and merge site + loudness
+feat_df = pd.read_csv(FEAT_BANDS)
+feat_df.rename(columns={"subject_ids": "subject_id"}, inplace=True)
+feat_df = feat_df.merge(master[["subject_id", "site"]], on="subject_id", how="left")
+
+loud_ser = tin[["subject_id", "TinLoudness_dBSL"]].copy()
+loud_ser["subject_id"] = loud_ser["subject_id"].astype(int)
+feat_df = feat_df.merge(loud_ser, on="subject_id", how="left")
+
+reg_df = feat_df[(feat_df["group"] == 1) & feat_df["TinLoudness_dBSL"].notna()].copy()
+print(f"  N={len(reg_df)}  |  "
+      f"TinLoudness_dBSL: {reg_df['TinLoudness_dBSL'].min():.1f}–"
+      f"{reg_df['TinLoudness_dBSL'].max():.1f} dB SL  "
+      f"(mean={reg_df['TinLoudness_dBSL'].mean():.1f}, "
+      f"SD={reg_df['TinLoudness_dBSL'].std():.1f})")
+
+_skip = {"subject_id", "group", "site", "TinLoudness_dBSL"}
+_feat_cols = [c for c in reg_df.columns if c not in _skip]
+X_reg    = reg_df[_feat_cols].fillna(0).values
+y_reg    = reg_df["TinLoudness_dBSL"].values
+site_reg = reg_df["site"].values
+
+
+def _run_loud_cv(X, y, sites, factory, model_name):
+    gkf        = GroupKFold(n_splits=N_SPLITS_REG)
+    fold_rows  = []
+    y_pred_all = np.full(len(y), np.nan)
+
+    for fold_i, (tr, te) in enumerate(gkf.split(X, y, groups=sites)):
+        pipe = factory()
+        pipe.fit(X[tr], y[tr])
+        preds = pipe.predict(X[te])
+        y_pred_all[te] = preds
+
+        if len(te) >= 3:
+            r2_f  = r2_score(y[te], preds)
+            mae_f = mean_absolute_error(y[te], preds)
+            sr_f, _ = spearmanr(y[te], preds)
+        else:
+            r2_f = mae_f = sr_f = np.nan
+
+        fold_rows.append({"fold": fold_i + 1, "r2": r2_f,
+                          "mae": mae_f, "spearman_r": sr_f,
+                          "model": model_name})
+        print(f"    Fold {fold_i + 1}: R²={r2_f:.3f}, "
+              f"MAE={mae_f:.1f} dB, ρ={sr_f:.3f}  (N={len(te)})")
+
+    df_f = pd.DataFrame(fold_rows)
+    print(f"  Mean  R²={df_f['r2'].mean():.3f} ± {df_f['r2'].std():.3f}  "
+          f"MAE={df_f['mae'].mean():.1f} ± {df_f['mae'].std():.1f} dB  "
+          f"ρ={df_f['spearman_r'].mean():.3f}")
+    return df_f, y_pred_all
+
+
+_factories = {
+    "Ridge": lambda: Pipeline([("sc", StandardScaler()),
+                                ("reg", Ridge(alpha=10.0))]),
+}
+if HAS_LGBM:
+    _factories["LGBM"] = lambda: Pipeline([
+        ("sc",  StandardScaler()),
+        ("reg", LGBMRegressor(n_estimators=300, learning_rate=0.05,
+                               num_leaves=31, random_state=42,
+                               n_jobs=-1, verbose=-1)),
+    ])
+
+_all_fold_rows = []
+_all_preds     = {}
+for _mname, _factory in _factories.items():
+    print(f"\n── {_mname} ──────────────────────────────────────────────")
+    _df_f, _y_pred = _run_loud_cv(X_reg, y_reg, site_reg, _factory, _mname)
+    _all_fold_rows.append(_df_f)
+    _all_preds[_mname] = _y_pred
+
+df_loud_metrics = pd.concat(_all_fold_rows, ignore_index=True)
+df_loud_metrics["target"] = "TinLoudness_dBSL"
+df_loud_metrics.to_csv(TABLES_DIR / "loudness_regression_metrics.csv", index=False)
+print(f"\n  Table → {TABLES_DIR / 'loudness_regression_metrics.csv'}")
+
+# ── Scatter: actual vs predicted, coloured by site ────────────────────────────
+_unique_sites  = sorted(set(site_reg))
+_site_colors   = dict(zip(_unique_sites,
+                           plt.cm.tab10(np.linspace(0, 0.9, len(_unique_sites)))))
+_n_models      = len(_all_preds)
+fig_lr, axes_lr = plt.subplots(1, _n_models,
+                                figsize=(5.5 * _n_models, 4.8),
+                                constrained_layout=True, squeeze=False)
+
+for ax_lr, _mname in zip(axes_lr[0], _all_preds):
+    _yp    = _all_preds[_mname]
+    _valid = ~np.isnan(_yp)
+    _yt, _yp_v = y_reg[_valid], _yp[_valid]
+    _cols  = [_site_colors[s] for s in site_reg[_valid]]
+
+    ax_lr.scatter(_yt, _yp_v, c=_cols, alpha=0.65, s=25, zorder=3)
+
+    if len(_yt) >= 3:
+        _mc, _bc = np.polyfit(_yt, _yp_v, 1)
+        _xf = np.linspace(_yt.min(), _yt.max(), 100)
+        ax_lr.plot(_xf, _mc * _xf + _bc, color="black", lw=1.5, linestyle="--")
+        _vmin = min(_yt.min(), _yp_v.min())
+        _vmax = max(_yt.max(), _yp_v.max())
+        ax_lr.plot([_vmin, _vmax], [_vmin, _vmax], ":", color="#888888", lw=1.2)
+        _r2_ov = r2_score(_yt, _yp_v)
+        _sr_ov, _ = spearmanr(_yt, _yp_v)
+        ax_lr.text(0.05, 0.93,
+                   f"R²={_r2_ov:.3f}\nSpearman ρ={_sr_ov:.3f}",
+                   transform=ax_lr.transAxes, fontsize=9,
+                   style="italic", va="top")
+
+    ax_lr.set_xlabel("Actual loudness (dB SL)", fontsize=10)
+    ax_lr.set_ylabel("Predicted loudness (dB SL)", fontsize=10)
+    ax_lr.set_title(f"{_mname} — TinLoudness (dB SL)", style="italic", fontsize=10)
+    ax_lr.spines[["right", "top"]].set_visible(False)
+
+    _handles = [plt.Line2D([0], [0], marker="o", color="w",
+                            markerfacecolor=_site_colors[s], markersize=7, label=str(s))
+                for s in _unique_sites]
+    ax_lr.legend(handles=_handles, frameon=False, fontsize="x-small",
+                 title="Site", title_fontsize="x-small",
+                 bbox_to_anchor=(1.01, 1), loc="upper left")
+
+fig_lr.suptitle(
+    "Loudness regression: deviation features → tinnitus loudness (dB SL)",
+    fontsize=11, fontweight="bold")
+_lr_path = FIGURES_DIR / "loudness_regression_scatter.pdf"
+fig_lr.savefig(_lr_path, bbox_inches="tight", dpi=150)
+plt.close(fig_lr)
+print(f"  Scatter → {_lr_path}")
+
+print("\nLoudness regression complete.")
