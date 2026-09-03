@@ -1,3 +1,15 @@
+# Data files — never commit
+*.csv
+*.xlsx
+*.edf
+*.npy
+*.fif
+*.set
+*.mat
+
+# Scripts with cross-study linkage (kept locally, not in repo)
+src/00_create_zurich_quest_df.py
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
