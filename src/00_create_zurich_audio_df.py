@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from tqdm import tqdm
 import numpy as np
@@ -5,7 +6,7 @@ import pandas as pd
 from scipy.io import loadmat
 from warnings import warn
 
-data_dir = Path("/Volumes/G_USZ_ORL$/Research/ANTINOMICS/data")
+data_dir = Path(os.environ["ZURICH_DATA_ROOT"])
 audio_dir = data_dir / "audiometry"
 ant_subjects = [p.stem for p in audio_dir.iterdir() if p.is_dir()]
 

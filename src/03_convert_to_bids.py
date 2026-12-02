@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from mne.io import read_raw, read_raw_ant
 from mne_bids import BIDSPath, write_raw_bids
@@ -79,7 +80,7 @@ def convert_to_bids():
         
         if site == "zuerich":
             bids_dir = Path("/Volumes/Extreme_SSD/payam_data/Tide_rest_data/BIDS")
-            data_dir = Path("/Volumes/G_USZ_ORL$/Research/ANTINOMICS/data/tide")
+            data_dir = Path(os.environ["ZURICH_DATA_ROOT"]) / "tide"
             folders = sorted([f for f in data_dir.iterdir() if f.is_dir()])
             subject_ids = [f.name for f in folders]
             files = []
